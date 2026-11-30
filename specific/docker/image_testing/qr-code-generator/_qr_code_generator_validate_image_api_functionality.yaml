@@ -1,0 +1,241 @@
+summary: QR-Code generator validate image api functionality
+description: ""
+value:
+  modules:
+    - id: a
+      value:
+        path: f/Image_Testing/create_docker_container
+        type: script
+        is_trigger: false
+        input_transforms:
+          ct_image:
+            expr: '`${flow_env.IMAGE_REGISTRY}:${flow_input["Image Tag"]}`'
+            type: javascript
+          ct_ports:
+            type: static
+            value: null
+          ct_labels:
+            type: static
+            value:
+              managed-by: windmill
+              windmill.deployment.auto: "true"
+          ct_command:
+            type: static
+            value: ""
+          ct_cap_drop:
+            type: static
+            value:
+              - ALL
+          ct_nano_cpus:
+            type: static
+            value: 1000000000
+          ct_pids_limit:
+            type: static
+            value: 256
+          ct_auto_remove:
+            type: static
+            value: false
+          ct_environment:
+            type: static
+            value:
+              API_KEY: $var:f/Image_Testing/qr_code_api_key
+          ct_memory_limit:
+            type: static
+            value: 128m
+          ct_security_opt:
+            type: static
+            value:
+              - no-new-privileges:true
+      summary: create docker container
+      timeout:
+        type: static
+        value: 300
+      continue_on_error: false
+    - id: b
+      value:
+        type: branchone
+        default: []
+        branches:
+          - expr: flow_input["Testing Extend"]=="smoke_test"
+            modules:
+              - id: d
+                value:
+                  path: f/Image_Testing/qr_code_generator_smoke_test
+                  type: script
+                  is_trigger: false
+                  input_transforms:
+                    container_id:
+                      expr: results.a.container_id
+                      type: javascript
+                    timeout_seconds:
+                      type: static
+                      value: 60
+                summary: QR-Code generator smoke test
+                timeout:
+                  type: static
+                  value: 120
+                continue_on_error: false
+            summary: ""
+            parallel: true
+            skip_failure: false
+          - expr: flow_input["Testing Extend"]=="full_test"
+            modules:
+              - id: e
+                value:
+                  path: f/Image_Testing/qr_code_generator_extended_test
+                  type: script
+                  is_trigger: false
+                  input_transforms:
+                    container_id:
+                      expr: results.a.container_id
+                      type: javascript
+                    timeout_seconds:
+                      type: static
+                      value: 60
+                summary: QR-Code generator extended test
+            summary: ""
+            parallel: true
+            skip_failure: false
+      summary: ""
+    - id: f
+      value:
+        path: f/Image_Testing/remove_docker_container
+        type: script
+        is_trigger: false
+        input_transforms:
+          timeout:
+            type: static
+            value: 30
+          image_id:
+            expr: results.a.image_id
+            type: javascript
+          container_id:
+            expr: results.a.container_id
+            type: javascript
+          only_dangling_images:
+            type: static
+            value: true
+      summary: remove docker container
+    - id: g
+      mock:
+        enabled: false
+        preview_only: true
+        return_value:
+          example: value
+      value:
+        type: branchone
+        default: []
+        branches:
+          - expr: flow_input["Testing Extend"]=="smoke_test"
+            modules:
+              - id: h
+                value:
+                  path: f/Image_Testing/qr_code_evaluate_generator_smoke_test
+                  type: script
+                  is_trigger: false
+                  input_transforms:
+                    smoke_test_result:
+                      expr: results.d
+                      type: javascript
+                summary: QR-Code generator evaluate smoke test
+            summary: ""
+            parallel: true
+            skip_failure: false
+          - expr: flow_input["Testing Extend"]=="full_test"
+            modules:
+              - id: i
+                value:
+                  path: f/Image_Testing/qr_code_generator_evaluate_extended_test
+                  type: script
+                  is_trigger: false
+                  input_transforms:
+                    extended_test_result:
+                      expr: results.e
+                      type: javascript
+                summary: QR-Code generator evaluate extended test
+            summary: ""
+            parallel: true
+            skip_failure: false
+      summary: ""
+    - id: j
+      value:
+        path: hub/28200/smtp/send_email
+        type: script
+        is_trigger: false
+        input_transforms:
+          content:
+            expr: "`${results.h ? results.h.error_message : results.i.error_message}\r
+
+              \r
+
+              ###################\r
+
+              \r
+
+              ${JSON.stringify(results.d ?? results.e)}\\``"
+            type: javascript
+          subject:
+            type: static
+            value: TEST FAILED FOR QR-CODE GENERATOR
+          smtp_res:
+            type: static
+            value: $res:u/carl/SMTP_noreply_at_hyprvoid_dot_de
+          to_email:
+            type: static
+            value: carl@oettinger.cloud
+          from_email:
+            type: static
+            value: noreply@hyprvoid.de
+      skip_if:
+        expr: '!((flow_input["Testing Extend"] == "smoke_test" &&
+          results.d?.finished_successful == "false") || (flow_input["Testing
+          Extend"] == "full_test" && results.e?.finished_successful ==
+          "false"))'
+      summary: Send Email (smtp)
+      continue_on_error: false
+    - id: k
+      value:
+        path: u/carl/input_returner_go_string
+        type: script
+        is_trigger: false
+        input_transforms:
+          input_string:
+            expr: JSON.stringify(results.h ?? results.i)
+            type: javascript
+      summary: Return Input (JSON) written in GO
+  notes: []
+  timeout: 3600
+  flow_env:
+    IMAGE_REGISTRY: ghcr.io/faolanbig/qr-code-api-server
+  chat_input_enabled: false
+  groups: []
+schema:
+  $schema: https://json-schema.org/draft/2020-12/schema
+  properties:
+    Testing Extend:
+      default: smoke_test
+      nullable: false
+      type: string
+      enum:
+        - smoke_test
+        - full_test
+      description: ""
+      enumLabels:
+        smoke_test: Smoke Test
+        full_test: Full Test
+      title: Testing Extend
+      disableCreate: true
+    Image Tag:
+      default: latest
+      nullable: false
+      type: string
+      description: ""
+      placeholder: Docker image tag to test
+  required:
+    - Testing Extend
+    - Image Tag
+  order:
+    - Testing Extend
+    - Image Tag
+  type: object
+tag: pve-docker
