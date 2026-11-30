@@ -1,0 +1,317 @@
+runnables:
+  qr_code_generator_validate_image_api_functionality:
+    name: f/Image_Testing/qr_code_generator_validate_image_api_functionality
+    path: f/Image_Testing/qr_code_generator_validate_image_api_functionality
+    type: path
+    fields: {}
+    schema:
+      type: object
+      order:
+        - Testing Extend
+        - Image Tag
+      $schema: https://json-schema.org/draft/2020-12/schema
+      required:
+        - Testing Extend
+        - Image Tag
+      properties:
+        Image Tag:
+          type: string
+          default: latest
+          nullable: false
+          description: ""
+          placeholder: Docker image tag to test
+        Testing Extend:
+          enum:
+            - smoke_test
+            - full_test
+          type: string
+          title: Testing Extend
+          default: smoke_test
+          nullable: false
+          enumLabels:
+            full_test: Full Test
+            smoke_test: Smoke Test
+          description: ""
+          disableCreate: true
+    runType: flow
+files:
+  /App.tsx: >
+    import React, { useState } from 'react'
+
+    import { backend } from './wmill'
+
+    import './index.css'
+
+
+    const App = () => {
+    	const [Testing_Extend, setTesting_Extend] = useState('smoke_test')
+    	const [Image_Tag, setImage_Tag] = useState('latest')
+    	const [result, setResult] = useState(undefined as any)
+    	const [error, setError] = useState(undefined as string | undefined)
+    	const [running, setRunning] = useState(false)
+
+    	async function run() {
+    		setRunning(true)
+    		setError(undefined)
+    		try {
+    			setResult(await backend.qr_code_generator_validate_image_api_functionality({
+    				"Testing Extend": Testing_Extend,
+    				"Image Tag": Image_Tag
+    			}))
+    		} catch (e) {
+    			setResult(undefined)
+    			setError(e instanceof Error ? e.message : String(e))
+    		}
+    		setRunning(false)
+    	}
+
+    	return (
+    		<main className="app">
+    			<h1 className="app-title">QR-Code generator validate image api functionality</h1>
+    			<p className="app-subtitle">flow · f/Image_Testing/qr_code_generator_validate_image_api_functionality</p>
+    			<form
+    				className="app-form"
+    				onSubmit={(e) => {
+    					e.preventDefault()
+    					run()
+    				}}
+    			>
+    				<label className="field">
+    					<span className="field-label">
+    						Testing Extend
+    						<span className="field-required">*</span>
+    					</span>
+    					<select
+    						className="field-input"
+    						value={Testing_Extend}
+    						onChange={(e) => setTesting_Extend(e.target.value)}
+    					>
+    						<option value="smoke_test">smoke_test</option>
+    						<option value="full_test">full_test</option>
+    					</select>
+    				</label>
+    				<label className="field">
+    					<span className="field-label">
+    						Image Tag
+    						<span className="field-required">*</span>
+    					</span>
+    					<input
+    						className="field-input"
+    						type="text"
+    						required
+    						value={Image_Tag}
+    						onChange={(e) => setImage_Tag(e.target.value)}
+    					/>
+    				</label>
+    				<button className="run-button" type="submit" disabled={running}>
+    					{running ? 'Running...' : 'Run'}
+    				</button>
+    			</form>
+    			{error !== undefined && <pre className="app-error">{error}</pre>}
+    			{result !== undefined && <pre className="app-result">{JSON.stringify(result, null, 2)}</pre>}
+    		</main>
+    	)
+    }
+
+
+    export default App
+  /index.css: >
+    /* The app renders inside an iframe whose host page has its own theme the
+       iframe cannot read, so paint an opaque surface here: without one the host's
+       background shows through and dark text lands on it unreadable. */
+    :root {
+    	color-scheme: light;
+    	--bg: #ffffff;
+    	--fg: #18181b;
+    	--muted: #71717a;
+    	--border: #d4d4d8;
+    	--surface: #f4f4f5;
+    	--accent: #18181b;
+    	--accent-fg: #ffffff;
+    	--required: #dc2626;
+    	--error-bg: #fef2f2;
+    	--error-fg: #b91c1c;
+    }
+
+
+    @media (prefers-color-scheme: dark) {
+    	:root {
+    		color-scheme: dark;
+    		--bg: #18181b;
+    		--fg: #f4f4f5;
+    		--muted: #a1a1aa;
+    		--border: #3f3f46;
+    		--surface: #27272a;
+    		--accent: #f4f4f5;
+    		--accent-fg: #18181b;
+    		--required: #f87171;
+    		--error-bg: #431a1a;
+    		--error-fg: #fca5a5;
+    	}
+    }
+
+
+    body {
+    	margin: 0;
+    	min-height: 100vh;
+    	background: var(--bg);
+    	color: var(--fg);
+    }
+
+
+    .app {
+    	max-width: 640px;
+    	margin: 0 auto;
+    	padding: 24px 16px 48px;
+    	font-family:
+    		ui-sans-serif,
+    		system-ui,
+    		sans-serif;
+    	color: var(--fg);
+    }
+
+
+    .app-title {
+    	font-size: 1.5rem;
+    	font-weight: 600;
+    	margin: 0;
+    }
+
+
+    .app-subtitle {
+    	margin: 4px 0 24px;
+    	font-size: 0.8rem;
+    	color: var(--muted);
+    }
+
+
+    .app-form {
+    	display: flex;
+    	flex-direction: column;
+    	gap: 16px;
+    }
+
+
+    .field {
+    	display: flex;
+    	flex-direction: column;
+    	gap: 4px;
+    }
+
+
+    .field-label {
+    	font-size: 0.8rem;
+    	font-weight: 500;
+    }
+
+
+    .field-required {
+    	color: var(--required);
+    	margin-left: 2px;
+    }
+
+
+    .field-description {
+    	font-size: 0.75rem;
+    	color: var(--muted);
+    }
+
+
+    .field-input {
+    	border: 1px solid var(--border);
+    	border-radius: 6px;
+    	padding: 6px 8px;
+    	font-size: 0.875rem;
+    	font-family: inherit;
+    	background: var(--bg);
+    	color: var(--fg);
+    }
+
+
+    .field-multiselect {
+    	min-height: 72px;
+    }
+
+
+    .field-textarea {
+    	font-family: ui-monospace, monospace;
+    	resize: vertical;
+    }
+
+
+    .field-checkbox {
+    	align-self: flex-start;
+    	width: 16px;
+    	height: 16px;
+    	accent-color: var(--accent);
+    }
+
+
+    .app-empty {
+    	font-size: 0.875rem;
+    	color: var(--muted);
+    	margin: 0;
+    }
+
+
+    .run-button {
+    	align-self: flex-start;
+    	border: none;
+    	border-radius: 6px;
+    	background: var(--accent);
+    	color: var(--accent-fg);
+    	padding: 8px 16px;
+    	font-size: 0.875rem;
+    	cursor: pointer;
+    }
+
+
+    .run-button:disabled {
+    	opacity: 0.6;
+    	cursor: default;
+    }
+
+
+    .app-error,
+
+    .app-result {
+    	margin-top: 24px;
+    	padding: 12px;
+    	border-radius: 6px;
+    	font-size: 0.8rem;
+    	white-space: pre-wrap;
+    	overflow-x: auto;
+    }
+
+
+    .app-error {
+    	background: var(--error-bg);
+    	color: var(--error-fg);
+    }
+
+
+    .app-result {
+    	background: var(--surface);
+    }
+  /index.tsx: |
+    
+    import React from 'react'
+
+    import { createRoot } from 'react-dom/client'
+    import App from './App'
+
+    const root = createRoot(document.getElementById('root')!);
+    root.render(<App/>);
+  /package.json: |-
+    {
+        "dependencies": {
+            "react": "19.0.0",
+            "react-dom": "19.0.0"
+        },
+        "devDependencies": {
+            "@types/react-dom": "^19.0.0",
+            "@types/react": "^19.0.0"
+        }
+    }
+data:
+  tables: []

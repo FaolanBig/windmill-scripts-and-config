@@ -1,0 +1,57 @@
+{
+    "runnables": {
+        "qr_code_generator_validate_image_api_functionality": {
+            "name": "f/Image_Testing/qr_code_generator_validate_image_api_functionality",
+            "path": "f/Image_Testing/qr_code_generator_validate_image_api_functionality",
+            "type": "path",
+            "fields": {},
+            "schema": {
+                "type": "object",
+                "order": [
+                    "Testing Extend",
+                    "Image Tag"
+                ],
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "required": [
+                    "Testing Extend",
+                    "Image Tag"
+                ],
+                "properties": {
+                    "Image Tag": {
+                        "type": "string",
+                        "default": "latest",
+                        "nullable": false,
+                        "description": "",
+                        "placeholder": "Docker image tag to test"
+                    },
+                    "Testing Extend": {
+                        "enum": [
+                            "smoke_test",
+                            "full_test"
+                        ],
+                        "type": "string",
+                        "title": "Testing Extend",
+                        "default": "smoke_test",
+                        "nullable": false,
+                        "enumLabels": {
+                            "full_test": "Full Test",
+                            "smoke_test": "Smoke Test"
+                        },
+                        "description": "",
+                        "disableCreate": true
+                    }
+                }
+            },
+            "runType": "flow"
+        }
+    },
+    "files": {
+        "/App.tsx": "import React, { useState } from 'react'\nimport { backend } from './wmill'\nimport './index.css'\n\nconst App = () => {\n\tconst [Testing_Extend, setTesting_Extend] = useState('smoke_test')\n\tconst [Image_Tag, setImage_Tag] = useState('latest')\n\tconst [result, setResult] = useState(undefined as any)\n\tconst [error, setError] = useState(undefined as string | undefined)\n\tconst [running, setRunning] = useState(false)\n\n\tasync function run() {\n\t\tsetRunning(true)\n\t\tsetError(undefined)\n\t\ttry {\n\t\t\tsetResult(await backend.qr_code_generator_validate_image_api_functionality({\n\t\t\t\t\"Testing Extend\": Testing_Extend,\n\t\t\t\t\"Image Tag\": Image_Tag\n\t\t\t}))\n\t\t} catch (e) {\n\t\t\tsetResult(undefined)\n\t\t\tsetError(e instanceof Error ? e.message : String(e))\n\t\t}\n\t\tsetRunning(false)\n\t}\n\n\treturn (\n\t\t<main className=\"app\">\n\t\t\t<h1 className=\"app-title\">QR-Code generator validate image api functionality</h1>\n\t\t\t<p className=\"app-subtitle\">flow · f/Image_Testing/qr_code_generator_validate_image_api_functionality</p>\n\t\t\t<form\n\t\t\t\tclassName=\"app-form\"\n\t\t\t\tonSubmit={(e) => {\n\t\t\t\t\te.preventDefault()\n\t\t\t\t\trun()\n\t\t\t\t}}\n\t\t\t>\n\t\t\t\t<label className=\"field\">\n\t\t\t\t\t<span className=\"field-label\">\n\t\t\t\t\t\tTesting Extend\n\t\t\t\t\t\t<span className=\"field-required\">*</span>\n\t\t\t\t\t</span>\n\t\t\t\t\t<select\n\t\t\t\t\t\tclassName=\"field-input\"\n\t\t\t\t\t\tvalue={Testing_Extend}\n\t\t\t\t\t\tonChange={(e) => setTesting_Extend(e.target.value)}\n\t\t\t\t\t>\n\t\t\t\t\t\t<option value=\"smoke_test\">smoke_test</option>\n\t\t\t\t\t\t<option value=\"full_test\">full_test</option>\n\t\t\t\t\t</select>\n\t\t\t\t</label>\n\t\t\t\t<label className=\"field\">\n\t\t\t\t\t<span className=\"field-label\">\n\t\t\t\t\t\tImage Tag\n\t\t\t\t\t\t<span className=\"field-required\">*</span>\n\t\t\t\t\t</span>\n\t\t\t\t\t<input\n\t\t\t\t\t\tclassName=\"field-input\"\n\t\t\t\t\t\ttype=\"text\"\n\t\t\t\t\t\trequired\n\t\t\t\t\t\tvalue={Image_Tag}\n\t\t\t\t\t\tonChange={(e) => setImage_Tag(e.target.value)}\n\t\t\t\t\t/>\n\t\t\t\t</label>\n\t\t\t\t<button className=\"run-button\" type=\"submit\" disabled={running}>\n\t\t\t\t\t{running ? 'Running...' : 'Run'}\n\t\t\t\t</button>\n\t\t\t</form>\n\t\t\t{error !== undefined && <pre className=\"app-error\">{error}</pre>}\n\t\t\t{result !== undefined && <pre className=\"app-result\">{JSON.stringify(result, null, 2)}</pre>}\n\t\t</main>\n\t)\n}\n\nexport default App\n",
+        "/index.css": "/* The app renders inside an iframe whose host page has its own theme the\n   iframe cannot read, so paint an opaque surface here: without one the host's\n   background shows through and dark text lands on it unreadable. */\n:root {\n\tcolor-scheme: light;\n\t--bg: #ffffff;\n\t--fg: #18181b;\n\t--muted: #71717a;\n\t--border: #d4d4d8;\n\t--surface: #f4f4f5;\n\t--accent: #18181b;\n\t--accent-fg: #ffffff;\n\t--required: #dc2626;\n\t--error-bg: #fef2f2;\n\t--error-fg: #b91c1c;\n}\n\n@media (prefers-color-scheme: dark) {\n\t:root {\n\t\tcolor-scheme: dark;\n\t\t--bg: #18181b;\n\t\t--fg: #f4f4f5;\n\t\t--muted: #a1a1aa;\n\t\t--border: #3f3f46;\n\t\t--surface: #27272a;\n\t\t--accent: #f4f4f5;\n\t\t--accent-fg: #18181b;\n\t\t--required: #f87171;\n\t\t--error-bg: #431a1a;\n\t\t--error-fg: #fca5a5;\n\t}\n}\n\nbody {\n\tmargin: 0;\n\tmin-height: 100vh;\n\tbackground: var(--bg);\n\tcolor: var(--fg);\n}\n\n.app {\n\tmax-width: 640px;\n\tmargin: 0 auto;\n\tpadding: 24px 16px 48px;\n\tfont-family:\n\t\tui-sans-serif,\n\t\tsystem-ui,\n\t\tsans-serif;\n\tcolor: var(--fg);\n}\n\n.app-title {\n\tfont-size: 1.5rem;\n\tfont-weight: 600;\n\tmargin: 0;\n}\n\n.app-subtitle {\n\tmargin: 4px 0 24px;\n\tfont-size: 0.8rem;\n\tcolor: var(--muted);\n}\n\n.app-form {\n\tdisplay: flex;\n\tflex-direction: column;\n\tgap: 16px;\n}\n\n.field {\n\tdisplay: flex;\n\tflex-direction: column;\n\tgap: 4px;\n}\n\n.field-label {\n\tfont-size: 0.8rem;\n\tfont-weight: 500;\n}\n\n.field-required {\n\tcolor: var(--required);\n\tmargin-left: 2px;\n}\n\n.field-description {\n\tfont-size: 0.75rem;\n\tcolor: var(--muted);\n}\n\n.field-input {\n\tborder: 1px solid var(--border);\n\tborder-radius: 6px;\n\tpadding: 6px 8px;\n\tfont-size: 0.875rem;\n\tfont-family: inherit;\n\tbackground: var(--bg);\n\tcolor: var(--fg);\n}\n\n.field-multiselect {\n\tmin-height: 72px;\n}\n\n.field-textarea {\n\tfont-family: ui-monospace, monospace;\n\tresize: vertical;\n}\n\n.field-checkbox {\n\talign-self: flex-start;\n\twidth: 16px;\n\theight: 16px;\n\taccent-color: var(--accent);\n}\n\n.app-empty {\n\tfont-size: 0.875rem;\n\tcolor: var(--muted);\n\tmargin: 0;\n}\n\n.run-button {\n\talign-self: flex-start;\n\tborder: none;\n\tborder-radius: 6px;\n\tbackground: var(--accent);\n\tcolor: var(--accent-fg);\n\tpadding: 8px 16px;\n\tfont-size: 0.875rem;\n\tcursor: pointer;\n}\n\n.run-button:disabled {\n\topacity: 0.6;\n\tcursor: default;\n}\n\n.app-error,\n.app-result {\n\tmargin-top: 24px;\n\tpadding: 12px;\n\tborder-radius: 6px;\n\tfont-size: 0.8rem;\n\twhite-space: pre-wrap;\n\toverflow-x: auto;\n}\n\n.app-error {\n\tbackground: var(--error-bg);\n\tcolor: var(--error-fg);\n}\n\n.app-result {\n\tbackground: var(--surface);\n}\n",
+        "/index.tsx": "\nimport React from 'react'\n\nimport { createRoot } from 'react-dom/client'\nimport App from './App'\n\nconst root = createRoot(document.getElementById('root')!);\nroot.render(<App/>);\n",
+        "/package.json": "{\n    \"dependencies\": {\n        \"react\": \"19.0.0\",\n        \"react-dom\": \"19.0.0\"\n    },\n    \"devDependencies\": {\n        \"@types/react-dom\": \"^19.0.0\",\n        \"@types/react\": \"^19.0.0\"\n    }\n}"
+    },
+    "data": {
+        "tables": []
+    }
+}
