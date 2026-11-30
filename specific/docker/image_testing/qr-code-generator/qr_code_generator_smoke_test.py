@@ -119,19 +119,49 @@ body_file=$(mktemp)
 png_file=$(mktemp)
 trap 'rm -f "$body_file" "$png_file"' EXIT
 
-unauth_status=$(curl -sS -o "$body_file" -w '%{http_code}' \
-  "$base/api/v1/")
+ready_status=$(curl -sS -o "$body_file" -w '%{http_code}' "$base/readyz")
+if [ "$ready_status" != "200" ] || ! grep -q '"status":"ready"' "$body_file"; then
+  printf '{"smoke_error":"Readiness probe is not ready"}'
+  exit 1
+fi
+
+website_status=$(curl -sS -o "$body_file" -w '%{http_code}' "$base/")
+if [ "$website_status" != "200" ] || ! grep -q 'Big QR Studio' "$body_file"; then
+  printf '{"smoke_error":"Big QR Studio web interface is unavailable"}'
+  exit 1
+fi
+
+openapi_status=$(curl -sS -o "$body_file" -w '%{http_code}' "$base/openapi.yaml")
+if [ "$openapi_status" != "200" ] || ! grep -q 'openapi: 3.1.0' "$body_file"; then
+  printf '{"smoke_error":"Public OpenAPI specification is unavailable"}'
+  exit 1
+fi
+
+unauth_status=$(curl -sS -o "$body_file" -w '%{http_code}' "$base/api/v1/")
+if [ "$unauth_status" != "401" ]; then
+  printf '{"smoke_error":"Unauthenticated API request returned HTTP %s"}' "$unauth_status"
+  exit 1
+fi
+
+wrong_status=$(curl -sS -o "$body_file" -w '%{http_code}' \
+  -H 'X-API-Key: definitely-wrong-key' "$base/api/v1/")
+if [ "$wrong_status" != "401" ]; then
+  printf '{"smoke_error":"Wrong API key returned HTTP %s"}' "$wrong_status"
+  exit 1
+fi
+
+bearer_status=$(curl -sS -o "$body_file" -w '%{http_code}' \
+  -H "Authorization: Bearer ${SMOKE_API_KEY}" "$base/api/v1/")
+if [ "$bearer_status" != "200" ] || ! grep -q '"version":"v2.1.0"' "$body_file"; then
+  printf '{"smoke_error":"Bearer authentication/API index validation failed"}'
+  exit 1
+fi
 
 status=$(curl -sS -o "$body_file" -w '%{http_code}' \
   -H 'Content-Type: application/json' \
   -H "X-API-Key: ${SMOKE_API_KEY}" \
   --data '{"text":"Windmill smoke test","size":256,"recovery":"medium"}' \
   "$base/api/v1/qr/text")
-
-if [ "$unauth_status" != "401" ]; then
-  printf '{"smoke_error":"Unauthenticated API request returned HTTP %s"}' "$unauth_status"
-  exit 1
-fi
 
 if [ "$status" != "200" ]; then
   printf '{"smoke_error":"Authenticated /qr/text request returned HTTP %s"}' "$status"
@@ -166,7 +196,7 @@ if [ "$signature" != "89504e470d0a1a0a" ]; then
 fi
 
 png_size=$(wc -c < "$png_file")
-printf '{"unauthenticated_status":401,"qr_code":{"http_status":200,"content_type":"application/json","size_bytes":%s,"is_png":true,"has_png_base64":true,"has_data_uri":true,"type":"text","format":"png","size":256,"recovery":"medium","logo_included":false}}' "$png_size"
+printf '{"readiness":{"status":"ready","http_status":200},"website":{"http_status":200},"openapi":{"http_status":200},"unauthenticated_status":401,"wrong_api_key_status":401,"bearer_status":200,"api_index":{"http_status":200,"version":"v2.1.0"},"qr_code":{"http_status":200,"content_type":"application/json","size_bytes":%s,"is_png":true,"has_png_base64":true,"has_data_uri":true,"type":"text","format":"png","size":256,"recovery":"medium","logo_included":false}}' "$png_size"
 '''
 
     try:
@@ -196,14 +226,25 @@ printf '{"unauthenticated_status":401,"qr_code":{"http_status":200,"content_type
             "error_message": details.get("smoke_error", "QR Code API smoke test failed"),
         }
 
-    return {
+    report: dict[str, Any] = {
         "finished_successful": "true",
         "container_id": container_id,
         "container_name": container_name,
         "health": health,
-        "unauthenticated_status": details["unauthenticated_status"],
+        "unauthenticated_status": details.get("unauthenticated_status", 401),
         "qr_code": details["qr_code"],
     }
+    for field in (
+        "readiness",
+        "website",
+        "openapi",
+        "wrong_api_key_status",
+        "bearer_status",
+        "api_index",
+    ):
+        if field in details:
+            report[field] = details[field]
+    return report
 
 
 def listen_port(attrs: Any) -> int:

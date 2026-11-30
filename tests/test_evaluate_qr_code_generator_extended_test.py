@@ -62,6 +62,9 @@ class EvaluateQRCodeExtendedTest(unittest.TestCase):
         report["checks"].append({"name": "health", "status": "passed"})
         variants.append(report)
         report = copy.deepcopy(SUCCESS)
+        report["checks"].append({"name": "additional_check", "status": "passed"})
+        variants.append(report)
+        report = copy.deepcopy(SUCCESS)
         report["skipped"] = [{"name": "qr_payload_decoding"}]
         variants.append(report)
         report = copy.deepcopy(SUCCESS)

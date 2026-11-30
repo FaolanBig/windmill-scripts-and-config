@@ -32,7 +32,8 @@ def run_inside_container(timeout_seconds: int) -> str:
 base="http://127.0.0.1:${QR_CODE_TEST_PORT}"
 resp=$(mktemp)
 png=$(mktemp)
-trap 'rm -f "$resp" "$png"' EXIT
+headers=$(mktemp)
+trap 'rm -f "$resp" "$png" "$headers"' EXIT
 
 checks=""
 failed=0
@@ -83,10 +84,27 @@ else
 fi
 
 openapi_status=$(curl -sS -o "$resp" -w '%{http_code}' "$base/openapi.yaml")
-if [ "$openapi_status" = "200" ] && grep -q 'openapi:' "$resp"; then
+if [ "$openapi_status" = "200" ] && grep -q 'openapi: 3.1.0' "$resp"; then
   add_pass openapi
 else
-  add_fail openapi "OpenAPI specification is unavailable"
+  add_fail openapi "OpenAPI 3.1 specification is unavailable"
+fi
+
+website_status=$(curl -sS -o "$resp" -w '%{http_code}' "$base/")
+if [ "$website_status" = "200" ] && grep -q 'Big QR Studio' "$resp"; then
+  add_pass website
+else
+  add_fail website "Big QR Studio web interface is unavailable"
+fi
+
+security_status=$(curl -sS -D "$headers" -o "$resp" -w '%{http_code}' "$base/")
+if [ "$security_status" = "200" ] && \
+   grep -qi '^X-Content-Type-Options: nosniff' "$headers" && \
+   grep -qi '^X-Frame-Options: DENY' "$headers" && \
+   grep -qi '^Content-Security-Policy:' "$headers"; then
+  add_pass security_headers
+else
+  add_fail security_headers "expected security headers are missing"
 fi
 
 missing_status=$(curl -sS -o "$resp" -w '%{http_code}' "$base/api/v1/")
@@ -110,11 +128,17 @@ else
   add_fail bearer_auth "Bearer authentication returned HTTP $bearer_status"
 fi
 
-x_status=$(curl -sS -o "$resp" -w '%{http_code}' -H "X-API-Key: ${QR_CODE_TEST_API_KEY}" "$base/api/v1/")
-if [ "$x_status" = "200" ] && grep -q '"endpoints"' "$resp"; then
+x_status=$(curl -sS -D "$headers" -o "$resp" -w '%{http_code}' -H "X-API-Key: ${QR_CODE_TEST_API_KEY}" "$base/api/v1/")
+if [ "$x_status" = "200" ] && grep -q '"version":"v2.1.0"' "$resp" && grep -q 'POST /api/v1/qr/geolocation' "$resp" && grep -q '"endpoints"' "$resp"; then
   add_pass api_index
 else
-  add_fail api_index "X-API-Key API index request failed"
+  add_fail api_index "X-API-Key API index did not report v2.1.0"
+fi
+
+if grep -qi '^X-RateLimit-Limit:' "$headers" && grep -qi '^X-RateLimit-Remaining:' "$headers" && grep -qi '^X-RateLimit-Reset:' "$headers"; then
+  add_pass rate_limit_headers
+else
+  add_fail rate_limit_headers "rate-limit response headers are missing"
 fi
 
 check_qr_endpoint() {
@@ -160,24 +184,38 @@ fi
 
 logo_base64=$(base64 -w0 /app/assets/fallback-logo.png)
 post_json /api/v1/qr/text '{"text":"Custom logo test","size":256,"recovery":"medium","show_logo":true,"logo_png_base64":"'"$logo_base64"'"}' x
-if [ "$status" = "200" ] && grep -q '"logo_included":true' "$resp" && grep -q '"logo_source":"custom"' "$resp"; then
+if [ "$status" = "200" ] && grep -q '"logo_included":true' "$resp" && grep -q '"logo_source":"custom"' "$resp" && grep -q '"recovery":"highest"' "$resp"; then
   add_pass custom_logo
 else
   add_fail custom_logo "custom PNG logo was not accepted"
 fi
 
 post_json /api/v1/qr/text '{"text":"Fallback logo test","size":256,"recovery":"medium","show_logo":true}' x
-if [ "$status" = "200" ] && grep -q '"logo_included":true' "$resp" && grep -q '"logo_source":"fallback"' "$resp"; then
+if [ "$status" = "200" ] && grep -q '"logo_included":true' "$resp" && grep -q '"logo_source":"fallback"' "$resp" && grep -q '"recovery":"highest"' "$resp"; then
   add_pass fallback_logo
 else
   add_fail fallback_logo "fallback logo was not used"
 fi
 
 multipart_status=$(curl -sS -o "$resp" -w '%{http_code}' -H "X-API-Key: ${QR_CODE_TEST_API_KEY}" -F 'url=https://example.org/multipart' -F 'size=256' -F 'recovery=high' -F 'show_logo=true' -F 'logo=@/app/assets/fallback-logo.png;type=image/png' "$base/api/v1/qr/url")
-if [ "$multipart_status" = "200" ] && grep -q '"type":"url"' "$resp" && grep -q '"logo_source":"custom"' "$resp"; then
+if [ "$multipart_status" = "200" ] && grep -q '"type":"url"' "$resp" && grep -q '"logo_source":"custom"' "$resp" && grep -q '"recovery":"highest"' "$resp"; then
   add_pass multipart_logo
 else
   add_fail multipart_logo "multipart logo request failed"
+fi
+
+multipart_file_status=$(curl -sS -o "$resp" -w '%{http_code}' -H "X-API-Key: ${QR_CODE_TEST_API_KEY}" -F 'url=https://example.org/multipart-file' -F 'size=256' -F 'recovery=medium' -F 'show_logo=true' -F 'logo_file=@/app/assets/fallback-logo.png;type=image/png' "$base/api/v1/qr/url")
+if [ "$multipart_file_status" = "200" ] && grep -q '"logo_source":"custom"' "$resp" && grep -q '"recovery":"highest"' "$resp"; then
+  add_pass multipart_logo_file
+else
+  add_fail multipart_logo_file "logo_file multipart upload failed"
+fi
+
+post_json /api/v1/qr/text '{"text":"Invalid logo test","show_logo":true,"logo_png_base64":"bm90LXBuZw==","size":256,"recovery":"medium"}' x
+if [ "$status" = "400" ]; then
+  add_pass invalid_logo
+else
+  add_fail invalid_logo "invalid Base64 PNG logo did not return HTTP 400"
 fi
 
 payload_valid=1
@@ -194,6 +232,12 @@ post_json /api/v1/qr/text '{"text":"","size":256,"recovery":"medium"}' x
 post_json /api/v1/qr/number '{"number":"abc","size":256,"recovery":"medium"}' x
 [ "$status" = "400" ] || payload_valid=0
 post_json /api/v1/qr/email '{"email":"not-an-email","size":256,"recovery":"medium"}' x
+[ "$status" = "400" ] || payload_valid=0
+post_json /api/v1/qr/file '{"filename":"","mime_type":"text/plain","base64_content":"SGVsbG8=","size":256,"recovery":"medium"}' x
+[ "$status" = "400" ] || payload_valid=0
+post_json /api/v1/qr/sms '{"phone":"","body":"Hello","size":256,"recovery":"medium"}' x
+[ "$status" = "400" ] || payload_valid=0
+post_json /api/v1/qr/geolocation '{"latitude":91,"longitude":0,"size":256,"recovery":"medium"}' x
 [ "$status" = "400" ] || payload_valid=0
 if [ "$payload_valid" = "1" ]; then
   add_pass payload_validation

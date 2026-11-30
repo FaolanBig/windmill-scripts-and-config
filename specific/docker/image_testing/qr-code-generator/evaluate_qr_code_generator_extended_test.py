@@ -13,10 +13,13 @@ REQUIRED_CHECKS = (
     "health",
     "readiness",
     "openapi",
+    "website",
+    "security_headers",
     "missing_api_key",
     "wrong_api_key",
     "bearer_auth",
     "api_index",
+    "rate_limit_headers",
     "url_qr",
     "vcard_qr",
     "wifi_qr",
@@ -32,6 +35,8 @@ REQUIRED_CHECKS = (
     "custom_logo",
     "fallback_logo",
     "multipart_logo",
+    "multipart_logo_file",
+    "invalid_logo",
     "payload_validation",
     "malformed_json",
     "unknown_fields",
@@ -71,11 +76,14 @@ def main(extended_test_result: dict[str, Any] | None = None) -> dict[str, Any]:
     checks = extended_test_result.get("checks")
     if isinstance(checks, list):
         seen: set[str] = set()
+        allowed = set(REQUIRED_CHECKS)
         for check in checks:
             if not isinstance(check, dict) or not isinstance(check.get("name"), str) or not check["name"].strip():
                 errors.append("Invalid check entry")
                 continue
             name = check["name"]
+            if name not in allowed:
+                errors.append(f"Unexpected check: {name}")
             if name in seen:
                 errors.append(f"Duplicate check: {name}")
             seen.add(name)

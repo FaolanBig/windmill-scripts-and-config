@@ -41,9 +41,42 @@ def main(smoke_test_result: dict[str, Any] | None = None) -> dict[str, str]:
         if type(health.get("http_status")) is not int or health["http_status"] != 200:
             errors.append("health HTTP status is not 200")
 
+    readiness = smoke_test_result.get("readiness")
+    if not isinstance(readiness, dict):
+        errors.append("readiness result is missing or invalid")
+    else:
+        if readiness.get("status") != "ready":
+            errors.append("readiness status is not ready")
+        if type(readiness.get("http_status")) is not int or readiness["http_status"] != 200:
+            errors.append("readiness HTTP status is not 200")
+
+    for field in ("website", "openapi"):
+        probe = smoke_test_result.get(field)
+        if not isinstance(probe, dict):
+            errors.append(f"{field} result is missing or invalid")
+        elif type(probe.get("http_status")) is not int or probe["http_status"] != 200:
+            errors.append(f"{field} HTTP status is not 200")
+
     unauthenticated_status = smoke_test_result.get("unauthenticated_status")
     if type(unauthenticated_status) is not int or unauthenticated_status != 401:
         errors.append("unauthenticated HTTP status is not 401")
+
+    wrong_api_key_status = smoke_test_result.get("wrong_api_key_status")
+    if type(wrong_api_key_status) is not int or wrong_api_key_status != 401:
+        errors.append("wrong-API-key HTTP status is not 401")
+
+    bearer_status = smoke_test_result.get("bearer_status")
+    if type(bearer_status) is not int or bearer_status != 200:
+        errors.append("Bearer-auth HTTP status is not 200")
+
+    api_index = smoke_test_result.get("api_index")
+    if not isinstance(api_index, dict):
+        errors.append("API index result is missing or invalid")
+    else:
+        if type(api_index.get("http_status")) is not int or api_index["http_status"] != 200:
+            errors.append("API index HTTP status is not 200")
+        if api_index.get("version") != "v2.1.0":
+            errors.append("API index version is not v2.1.0")
 
     qr_code = smoke_test_result.get("qr_code")
     if not isinstance(qr_code, dict):
