@@ -22,11 +22,11 @@ SUCCESS = {
     "website": {"http_status": 200, "embed_allowed": True},
     "embed": {"http_status": 200, "compact": False},
     "compact_embed": {"http_status": 200, "compact": True},
-    "openapi": {"http_status": 200, "version": "v2.2.0-rc"},
+    "openapi": {"http_status": 200, "version": "v2.2.0"},
     "unauthenticated_status": 401,
     "wrong_api_key_status": 401,
     "bearer_status": 200,
-    "api_index": {"http_status": 200, "version": "v2.2.0-rc"},
+    "api_index": {"http_status": 200, "version": "v2.2.0"},
     "qr_code": {
         "http_status": 200,
         "content_type": "application/json",

@@ -150,7 +150,7 @@ if ! grep -qi '^Content-Security-Policy:.*frame-ancestors \*' "$headers_file" ||
 fi
 
 openapi_status=$(curl -sS -o "$body_file" -w '%{http_code}' "$base/openapi.yaml")
-if [ "$openapi_status" != "200" ] || ! grep -q 'openapi: 3.1.0' "$body_file" || ! grep -q 'v2.2.0-rc' "$body_file"; then
+if [ "$openapi_status" != "200" ] || ! grep -q 'openapi: 3.1.0' "$body_file" || ! grep -q 'v2.2.0' "$body_file"; then
   printf '{"smoke_error":"Public OpenAPI specification is unavailable"}'
   exit 1
 fi
@@ -170,7 +170,7 @@ fi
 
 bearer_status=$(curl -sS -o "$body_file" -w '%{http_code}' \
   -H "Authorization: Bearer ${SMOKE_API_KEY}" "$base/api/v1/")
-if [ "$bearer_status" != "200" ] || ! grep -q '"version":"v2.2.0-rc"' "$body_file"; then
+if [ "$bearer_status" != "200" ] || ! grep -q '"version":"v2.2.0"' "$body_file"; then
   printf '{"smoke_error":"Bearer authentication/API index validation failed"}'
   exit 1
 fi
@@ -214,7 +214,7 @@ if [ "$signature" != "89504e470d0a1a0a" ]; then
 fi
 
 png_size=$(wc -c < "$png_file")
-printf '{"readiness":{"status":"ready","http_status":200},"website":{"http_status":200,"embed_allowed":true},"embed":{"http_status":200,"compact":false},"compact_embed":{"http_status":200,"compact":true},"openapi":{"http_status":200,"version":"v2.2.0-rc"},"unauthenticated_status":401,"wrong_api_key_status":401,"bearer_status":200,"api_index":{"http_status":200,"version":"v2.2.0-rc"},"qr_code":{"http_status":200,"content_type":"application/json","size_bytes":%s,"is_png":true,"has_png_base64":true,"has_data_uri":true,"type":"text","format":"png","size":256,"recovery":"medium","logo_included":false}}' "$png_size"
+printf '{"readiness":{"status":"ready","http_status":200},"website":{"http_status":200,"embed_allowed":true},"embed":{"http_status":200,"compact":false},"compact_embed":{"http_status":200,"compact":true},"openapi":{"http_status":200,"version":"v2.2.0"},"unauthenticated_status":401,"wrong_api_key_status":401,"bearer_status":200,"api_index":{"http_status":200,"version":"v2.2.0"},"qr_code":{"http_status":200,"content_type":"application/json","size_bytes":%s,"is_png":true,"has_png_base64":true,"has_data_uri":true,"type":"text","format":"png","size":256,"recovery":"medium","logo_included":false}}' "$png_size"
 '''
 
     try:

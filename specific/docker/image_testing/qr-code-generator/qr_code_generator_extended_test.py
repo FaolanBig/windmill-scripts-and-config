@@ -84,7 +84,7 @@ else
 fi
 
 openapi_status=$(curl -sS -o "$resp" -w '%{http_code}' "$base/openapi.yaml")
-if [ "$openapi_status" = "200" ] && grep -q 'openapi: 3.1.0' "$resp" && grep -q 'v2.2.0-rc' "$resp"; then
+if [ "$openapi_status" = "200" ] && grep -q 'openapi: 3.1.0' "$resp" && grep -q 'v2.2.0' "$resp"; then
   add_pass openapi
 else
   add_fail openapi "OpenAPI 3.1 specification is unavailable"
@@ -149,10 +149,10 @@ else
 fi
 
 x_status=$(curl -sS -D "$headers" -o "$resp" -w '%{http_code}' -H "X-API-Key: ${QR_CODE_TEST_API_KEY}" "$base/api/v1/")
-if [ "$x_status" = "200" ] && grep -q '"version":"v2.2.0-rc"' "$resp" && grep -q 'POST /api/v1/qr/geolocation' "$resp" && grep -q '"endpoints"' "$resp"; then
+if [ "$x_status" = "200" ] && grep -q '"version":"v2.2.0"' "$resp" && grep -q 'POST /api/v1/qr/geolocation' "$resp" && grep -q '"endpoints"' "$resp"; then
   add_pass api_index
 else
-  add_fail api_index "X-API-Key API index did not report v2.2.0-rc"
+  add_fail api_index "X-API-Key API index did not report v2.2.0"
 fi
 
 if grep -qi '^X-RateLimit-Limit:' "$headers" && grep -qi '^X-RateLimit-Remaining:' "$headers" && grep -qi '^X-RateLimit-Reset:' "$headers"; then

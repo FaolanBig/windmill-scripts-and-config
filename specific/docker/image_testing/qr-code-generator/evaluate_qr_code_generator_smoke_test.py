@@ -63,8 +63,8 @@ def main(smoke_test_result: dict[str, Any] | None = None) -> dict[str, str]:
     else:
         if type(openapi.get("http_status")) is not int or openapi["http_status"] != 200:
             errors.append("openapi HTTP status is not 200")
-        if openapi.get("version") != "v2.2.0-rc":
-            errors.append("OpenAPI version is not v2.2.0-rc")
+        if openapi.get("version") != "v2.2.0":
+            errors.append("OpenAPI version is not v2.2.0")
 
     website = smoke_test_result.get("website")
     if isinstance(website, dict) and website.get("embed_allowed") is not True:
@@ -96,8 +96,8 @@ def main(smoke_test_result: dict[str, Any] | None = None) -> dict[str, str]:
     else:
         if type(api_index.get("http_status")) is not int or api_index["http_status"] != 200:
             errors.append("API index HTTP status is not 200")
-        if api_index.get("version") != "v2.2.0-rc":
-            errors.append("API index version is not v2.2.0-rc")
+        if api_index.get("version") != "v2.2.0":
+            errors.append("API index version is not v2.2.0")
 
     qr_code = smoke_test_result.get("qr_code")
     if not isinstance(qr_code, dict):
