@@ -1,10 +1,10 @@
 # QR Code Generator image testing
 
 This directory contains Windmill scripts for testing the
-[QR Code API Server v2.1.0](https://github.com/FaolanBig/qr-code_api_server/tree/release_version_v2.1.0-rc).
+[QR Code API Server v2.2.0-rc](https://github.com/FaolanBig/qr-code_api_server/tree/release_version_v2.2.0-rc).
 
-- `qr_code_generator_smoke_test.py` waits for `/healthz` and `/readyz`, verifies public web/OpenAPI endpoints, checks missing/wrong/Bearer authentication and the v2.1.0 API index, and creates a PNG text QR code.
-- `qr_code_generator_extended_test.py` exercises authentication, public probes, the hosted web interface, API index and headers, all ten QR types, image options, custom/fallback logos, both multipart logo fields, validation, rate/security headers, and PNG integrity.
+- `qr_code_generator_smoke_test.py` waits for `/healthz` and `/readyz`, verifies public web, embed, compact, and OpenAPI endpoints, checks missing/wrong/Bearer authentication and the v2.2.0-rc API index, and creates a PNG text QR code.
+- `qr_code_generator_extended_test.py` exercises authentication, public probes, hosted and embeddable web interfaces, API index and headers, all ten QR types, image options, custom/fallback logos, both multipart logo fields, validation, rate/security headers, and PNG integrity.
 - `evaluate_qr_code_generator_smoke_test.py` validates the smoke-test report.
 - `evaluate_qr_code_generator_extended_test.py` requires every explicit extended check to pass and preserves skipped checks.
 

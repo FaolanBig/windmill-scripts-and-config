@@ -63,12 +63,14 @@ class QRCodeTestScripts(unittest.TestCase):
             types.SimpleNamespace(exit_code=0, output=b'{"status":"ok"}'),
             types.SimpleNamespace(exit_code=0, output=json.dumps({
                 "readiness": {"status": "ready", "http_status": 200},
-                "website": {"http_status": 200},
-                "openapi": {"http_status": 200},
+                "website": {"http_status": 200, "embed_allowed": True},
+                "embed": {"http_status": 200, "compact": False},
+                "compact_embed": {"http_status": 200, "compact": True},
+                "openapi": {"http_status": 200, "version": "v2.2.0-rc"},
                 "unauthenticated_status": 401,
                 "wrong_api_key_status": 401,
                 "bearer_status": 200,
-                "api_index": {"http_status": 200, "version": "v2.1.0"},
+                "api_index": {"http_status": 200, "version": "v2.2.0-rc"},
                 "qr_code": {"http_status": 200, "content_type": "application/json", "size_bytes": 100},
             }).encode()),
         ]
@@ -76,7 +78,9 @@ class QRCodeTestScripts(unittest.TestCase):
         self.assertEqual(result["finished_successful"], "true")
         self.assertEqual(result["container_name"], "qr-container")
         self.assertEqual(result["readiness"]["status"], "ready")
-        self.assertEqual(result["api_index"]["version"], "v2.1.0")
+        self.assertEqual(result["embed"]["compact"], False)
+        self.assertEqual(result["compact_embed"]["compact"], True)
+        self.assertEqual(result["api_index"]["version"], "v2.2.0-rc")
         args, kwargs = container.exec_run.call_args_list[-1]
         self.assertEqual(args[0][0], "sh")
         self.assertEqual(kwargs["environment"]["SMOKE_API_KEY"], "test-api-key-at-least-16")

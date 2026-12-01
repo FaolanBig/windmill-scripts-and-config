@@ -50,12 +50,33 @@ def main(smoke_test_result: dict[str, Any] | None = None) -> dict[str, str]:
         if type(readiness.get("http_status")) is not int or readiness["http_status"] != 200:
             errors.append("readiness HTTP status is not 200")
 
-    for field in ("website", "openapi"):
+    for field in ("website", "embed", "compact_embed"):
         probe = smoke_test_result.get(field)
         if not isinstance(probe, dict):
             errors.append(f"{field} result is missing or invalid")
         elif type(probe.get("http_status")) is not int or probe["http_status"] != 200:
             errors.append(f"{field} HTTP status is not 200")
+
+    openapi = smoke_test_result.get("openapi")
+    if not isinstance(openapi, dict):
+        errors.append("openapi result is missing or invalid")
+    else:
+        if type(openapi.get("http_status")) is not int or openapi["http_status"] != 200:
+            errors.append("openapi HTTP status is not 200")
+        if openapi.get("version") != "v2.2.0-rc":
+            errors.append("OpenAPI version is not v2.2.0-rc")
+
+    website = smoke_test_result.get("website")
+    if isinstance(website, dict) and website.get("embed_allowed") is not True:
+        errors.append("hosted website embed framing is not enabled")
+
+    embed = smoke_test_result.get("embed")
+    if isinstance(embed, dict) and embed.get("compact") is not False:
+        errors.append("embed route is not marked non-compact")
+
+    compact_embed = smoke_test_result.get("compact_embed")
+    if isinstance(compact_embed, dict) and compact_embed.get("compact") is not True:
+        errors.append("compact embed mode is not enabled")
 
     unauthenticated_status = smoke_test_result.get("unauthenticated_status")
     if type(unauthenticated_status) is not int or unauthenticated_status != 401:
@@ -75,8 +96,8 @@ def main(smoke_test_result: dict[str, Any] | None = None) -> dict[str, str]:
     else:
         if type(api_index.get("http_status")) is not int or api_index["http_status"] != 200:
             errors.append("API index HTTP status is not 200")
-        if api_index.get("version") != "v2.1.0":
-            errors.append("API index version is not v2.1.0")
+        if api_index.get("version") != "v2.2.0-rc":
+            errors.append("API index version is not v2.2.0-rc")
 
     qr_code = smoke_test_result.get("qr_code")
     if not isinstance(qr_code, dict):

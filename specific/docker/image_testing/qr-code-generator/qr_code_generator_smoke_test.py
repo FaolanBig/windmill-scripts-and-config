@@ -117,7 +117,8 @@ def main(container_id: str, timeout_seconds: int = 60) -> dict[str, Any]:
 base="http://127.0.0.1:${SMOKE_PORT}"
 body_file=$(mktemp)
 png_file=$(mktemp)
-trap 'rm -f "$body_file" "$png_file"' EXIT
+headers_file=$(mktemp)
+trap 'rm -f "$body_file" "$png_file" "$headers_file"' EXIT
 
 ready_status=$(curl -sS -o "$body_file" -w '%{http_code}' "$base/readyz")
 if [ "$ready_status" != "200" ] || ! grep -q '"status":"ready"' "$body_file"; then
@@ -125,14 +126,31 @@ if [ "$ready_status" != "200" ] || ! grep -q '"status":"ready"' "$body_file"; th
   exit 1
 fi
 
-website_status=$(curl -sS -o "$body_file" -w '%{http_code}' "$base/")
+website_status=$(curl -sS -D "$headers_file" -o "$body_file" -w '%{http_code}' "$base/")
 if [ "$website_status" != "200" ] || ! grep -q 'Big QR Studio' "$body_file"; then
   printf '{"smoke_error":"Big QR Studio web interface is unavailable"}'
   exit 1
 fi
 
+embed_status=$(curl -sS -o "$body_file" -w '%{http_code}' "$base/embed")
+if [ "$embed_status" != "200" ] || ! grep -q 'data-embed="true"' "$body_file"; then
+  printf '{"smoke_error":"Embeddable QR Studio route is unavailable"}'
+  exit 1
+fi
+
+compact_status=$(curl -sS -o "$body_file" -w '%{http_code}' "$base/?embed=1")
+if [ "$compact_status" != "200" ] || ! grep -q 'data-embed="true"' "$body_file"; then
+  printf '{"smoke_error":"Compact embed query mode is unavailable"}'
+  exit 1
+fi
+
+if ! grep -qi '^Content-Security-Policy:.*frame-ancestors \*' "$headers_file" || grep -qi '^X-Frame-Options:' "$headers_file"; then
+  printf '{"smoke_error":"Hosted website framing security headers are not embeddable"}'
+  exit 1
+fi
+
 openapi_status=$(curl -sS -o "$body_file" -w '%{http_code}' "$base/openapi.yaml")
-if [ "$openapi_status" != "200" ] || ! grep -q 'openapi: 3.1.0' "$body_file"; then
+if [ "$openapi_status" != "200" ] || ! grep -q 'openapi: 3.1.0' "$body_file" || ! grep -q 'v2.2.0-rc' "$body_file"; then
   printf '{"smoke_error":"Public OpenAPI specification is unavailable"}'
   exit 1
 fi
@@ -152,7 +170,7 @@ fi
 
 bearer_status=$(curl -sS -o "$body_file" -w '%{http_code}' \
   -H "Authorization: Bearer ${SMOKE_API_KEY}" "$base/api/v1/")
-if [ "$bearer_status" != "200" ] || ! grep -q '"version":"v2.1.0"' "$body_file"; then
+if [ "$bearer_status" != "200" ] || ! grep -q '"version":"v2.2.0-rc"' "$body_file"; then
   printf '{"smoke_error":"Bearer authentication/API index validation failed"}'
   exit 1
 fi
@@ -196,7 +214,7 @@ if [ "$signature" != "89504e470d0a1a0a" ]; then
 fi
 
 png_size=$(wc -c < "$png_file")
-printf '{"readiness":{"status":"ready","http_status":200},"website":{"http_status":200},"openapi":{"http_status":200},"unauthenticated_status":401,"wrong_api_key_status":401,"bearer_status":200,"api_index":{"http_status":200,"version":"v2.1.0"},"qr_code":{"http_status":200,"content_type":"application/json","size_bytes":%s,"is_png":true,"has_png_base64":true,"has_data_uri":true,"type":"text","format":"png","size":256,"recovery":"medium","logo_included":false}}' "$png_size"
+printf '{"readiness":{"status":"ready","http_status":200},"website":{"http_status":200,"embed_allowed":true},"embed":{"http_status":200,"compact":false},"compact_embed":{"http_status":200,"compact":true},"openapi":{"http_status":200,"version":"v2.2.0-rc"},"unauthenticated_status":401,"wrong_api_key_status":401,"bearer_status":200,"api_index":{"http_status":200,"version":"v2.2.0-rc"},"qr_code":{"http_status":200,"content_type":"application/json","size_bytes":%s,"is_png":true,"has_png_base64":true,"has_data_uri":true,"type":"text","format":"png","size":256,"recovery":"medium","logo_included":false}}' "$png_size"
 '''
 
     try:
@@ -237,6 +255,8 @@ printf '{"readiness":{"status":"ready","http_status":200},"website":{"http_statu
     for field in (
         "readiness",
         "website",
+        "embed",
+        "compact_embed",
         "openapi",
         "wrong_api_key_status",
         "bearer_status",

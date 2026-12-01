@@ -84,27 +84,47 @@ else
 fi
 
 openapi_status=$(curl -sS -o "$resp" -w '%{http_code}' "$base/openapi.yaml")
-if [ "$openapi_status" = "200" ] && grep -q 'openapi: 3.1.0' "$resp"; then
+if [ "$openapi_status" = "200" ] && grep -q 'openapi: 3.1.0' "$resp" && grep -q 'v2.2.0-rc' "$resp"; then
   add_pass openapi
 else
   add_fail openapi "OpenAPI 3.1 specification is unavailable"
 fi
 
-website_status=$(curl -sS -o "$resp" -w '%{http_code}' "$base/")
+website_status=$(curl -sS -D "$headers" -o "$resp" -w '%{http_code}' "$base/")
 if [ "$website_status" = "200" ] && grep -q 'Big QR Studio' "$resp"; then
   add_pass website
 else
   add_fail website "Big QR Studio web interface is unavailable"
 fi
 
-security_status=$(curl -sS -D "$headers" -o "$resp" -w '%{http_code}' "$base/")
-if [ "$security_status" = "200" ] && \
+if [ "$website_status" = "200" ] && \
    grep -qi '^X-Content-Type-Options: nosniff' "$headers" && \
-   grep -qi '^X-Frame-Options: DENY' "$headers" && \
-   grep -qi '^Content-Security-Policy:' "$headers"; then
+   grep -qi '^Content-Security-Policy:.*frame-ancestors \*' "$headers" && \
+   ! grep -qi '^X-Frame-Options:' "$headers"; then
   add_pass security_headers
 else
-  add_fail security_headers "expected security headers are missing"
+  add_fail security_headers "hosted website iframe security headers are incorrect"
+fi
+
+embed_status=$(curl -sS -o "$resp" -w '%{http_code}' "$base/embed")
+if [ "$embed_status" = "200" ] && grep -q 'data-embed="true"' "$resp"; then
+  add_pass embed_route
+else
+  add_fail embed_route "embeddable QR Studio route is unavailable"
+fi
+
+compact_status=$(curl -sS -o "$resp" -w '%{http_code}' "$base/?embed=1")
+if [ "$compact_status" = "200" ] && grep -q 'data-embed="true"' "$resp"; then
+  add_pass embed_query
+else
+  add_fail embed_query "compact embed query mode is unavailable"
+fi
+
+api_status=$(curl -sS -D "$headers" -o "$resp" -w '%{http_code}' "$base/api/v1/")
+if grep -qi '^X-Frame-Options: DENY' "$headers" && grep -qi '^Content-Security-Policy:.*frame-ancestors '"'"'none'"'"'' "$headers"; then
+  add_pass nonwebsite_security_headers
+else
+  add_fail nonwebsite_security_headers "API routes do not remain framed-denied"
 fi
 
 missing_status=$(curl -sS -o "$resp" -w '%{http_code}' "$base/api/v1/")
@@ -129,10 +149,10 @@ else
 fi
 
 x_status=$(curl -sS -D "$headers" -o "$resp" -w '%{http_code}' -H "X-API-Key: ${QR_CODE_TEST_API_KEY}" "$base/api/v1/")
-if [ "$x_status" = "200" ] && grep -q '"version":"v2.1.0"' "$resp" && grep -q 'POST /api/v1/qr/geolocation' "$resp" && grep -q '"endpoints"' "$resp"; then
+if [ "$x_status" = "200" ] && grep -q '"version":"v2.2.0-rc"' "$resp" && grep -q 'POST /api/v1/qr/geolocation' "$resp" && grep -q '"endpoints"' "$resp"; then
   add_pass api_index
 else
-  add_fail api_index "X-API-Key API index did not report v2.1.0"
+  add_fail api_index "X-API-Key API index did not report v2.2.0-rc"
 fi
 
 if grep -qi '^X-RateLimit-Limit:' "$headers" && grep -qi '^X-RateLimit-Remaining:' "$headers" && grep -qi '^X-RateLimit-Reset:' "$headers"; then
