@@ -57,14 +57,24 @@ def main(smoke_test_result: dict[str, Any] | None = None) -> dict[str, str]:
         elif type(probe.get("http_status")) is not int or probe["http_status"] != 200:
             errors.append(f"{field} HTTP status is not 200")
 
+    geolocation = smoke_test_result.get("geolocation")
+    if not isinstance(geolocation, dict):
+        errors.append("geolocation result is missing or invalid")
+    else:
+        if type(geolocation.get("http_status")) is not int or geolocation["http_status"] != 200:
+            errors.append("geolocation HTTP status is not 200")
+        for field in ("has_location_shortcut", "has_map_preview"):
+            if geolocation.get(field) is not True:
+                errors.append(f"geolocation {field} is not true")
+
     openapi = smoke_test_result.get("openapi")
     if not isinstance(openapi, dict):
         errors.append("openapi result is missing or invalid")
     else:
         if type(openapi.get("http_status")) is not int or openapi["http_status"] != 200:
             errors.append("openapi HTTP status is not 200")
-        if openapi.get("version") != "v2.2.0":
-            errors.append("OpenAPI version is not v2.2.0")
+        if openapi.get("version") != "v2.3.0-rc":
+            errors.append("OpenAPI version is not v2.3.0-rc")
 
     website = smoke_test_result.get("website")
     if isinstance(website, dict) and website.get("embed_allowed") is not True:
@@ -90,14 +100,24 @@ def main(smoke_test_result: dict[str, Any] | None = None) -> dict[str, str]:
     if type(bearer_status) is not int or bearer_status != 200:
         errors.append("Bearer-auth HTTP status is not 200")
 
+    batch = smoke_test_result.get("batch")
+    if not isinstance(batch, dict):
+        errors.append("batch result is missing or invalid")
+    else:
+        if type(batch.get("http_status")) is not int or batch["http_status"] != 200:
+            errors.append("batch HTTP status is not 200")
+        for field in ("is_zip", "has_qr_images", "has_manifest"):
+            if batch.get(field) is not True:
+                errors.append(f"batch {field} is not true")
+
     api_index = smoke_test_result.get("api_index")
     if not isinstance(api_index, dict):
         errors.append("API index result is missing or invalid")
     else:
         if type(api_index.get("http_status")) is not int or api_index["http_status"] != 200:
             errors.append("API index HTTP status is not 200")
-        if api_index.get("version") != "v2.2.0":
-            errors.append("API index version is not v2.2.0")
+        if api_index.get("version") != "v2.3.0-rc":
+            errors.append("API index version is not v2.3.0-rc")
 
     qr_code = smoke_test_result.get("qr_code")
     if not isinstance(qr_code, dict):

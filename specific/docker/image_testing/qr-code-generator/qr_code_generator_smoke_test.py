@@ -118,7 +118,8 @@ base="http://127.0.0.1:${SMOKE_PORT}"
 body_file=$(mktemp)
 png_file=$(mktemp)
 headers_file=$(mktemp)
-trap 'rm -f "$body_file" "$png_file" "$headers_file"' EXIT
+zip_file=$(mktemp)
+trap 'rm -f "$body_file" "$png_file" "$headers_file" "$zip_file"' EXIT
 
 ready_status=$(curl -sS -o "$body_file" -w '%{http_code}' "$base/readyz")
 if [ "$ready_status" != "200" ] || ! grep -q '"status":"ready"' "$body_file"; then
@@ -144,13 +145,13 @@ if [ "$compact_status" != "200" ] || ! grep -q 'data-embed="true"' "$body_file";
   exit 1
 fi
 
-if ! grep -qi '^Content-Security-Policy:.*frame-ancestors \*' "$headers_file" || grep -qi '^X-Frame-Options:' "$headers_file"; then
+if ! grep -qi '^Content-Security-Policy:.*frame-ancestors \*' "$headers_file" || grep -qi '^X-Frame-Options:' "$headers_file" || ! grep -qi '^Permissions-Policy:.*geolocation=(self)' "$headers_file" || ! grep -qi 'openstreetmap.org' "$headers_file"; then
   printf '{"smoke_error":"Hosted website framing security headers are not embeddable"}'
   exit 1
 fi
 
 openapi_status=$(curl -sS -o "$body_file" -w '%{http_code}' "$base/openapi.yaml")
-if [ "$openapi_status" != "200" ] || ! grep -q 'openapi: 3.1.0' "$body_file" || ! grep -q 'v2.2.0' "$body_file"; then
+if [ "$openapi_status" != "200" ] || ! grep -q 'openapi: 3.1.0' "$body_file" || ! grep -q 'v2.3.0-rc' "$body_file"; then
   printf '{"smoke_error":"Public OpenAPI specification is unavailable"}'
   exit 1
 fi
@@ -170,8 +171,8 @@ fi
 
 bearer_status=$(curl -sS -o "$body_file" -w '%{http_code}' \
   -H "Authorization: Bearer ${SMOKE_API_KEY}" "$base/api/v1/")
-if [ "$bearer_status" != "200" ] || ! grep -q '"version":"v2.2.0"' "$body_file"; then
-  printf '{"smoke_error":"Bearer authentication/API index validation failed"}'
+if [ "$bearer_status" != "200" ] || ! grep -q '"version":"v2.3.0-rc"' "$body_file" || ! grep -q 'POST /api/v1/batch/{type}' "$body_file"; then
+  printf '{"smoke_error":"Bearer index validation failed"}'
   exit 1
 fi
 
@@ -183,6 +184,33 @@ status=$(curl -sS -o "$body_file" -w '%{http_code}' \
 
 if [ "$status" != "200" ]; then
   printf '{"smoke_error":"Authenticated /qr/text request returned HTTP %s"}' "$status"
+  exit 1
+fi
+
+app_js_status=$(curl -sS -o "$body_file" -w '%{http_code}' "$base/app.js")
+if [ "$app_js_status" != "200" ] || \
+   ! grep -q 'Use my current location' "$body_file" || \
+   ! grep -q 'openstreetmap.org/export/embed.html' "$body_file"; then
+  printf '{"smoke_error":"Geolocation shortcut or OpenStreetMap preview is unavailable"}'
+  exit 1
+fi
+
+batch_status=$(curl -sS -o "$zip_file" -w '%{http_code}' \
+  -H 'Content-Type: application/json' \
+  -H "X-API-Key: ${SMOKE_API_KEY}" \
+  --data '{"items":[{"url":"https://example.org/one"},{"url":"https://example.org/two"}],"size":256,"recovery":"medium"}' \
+  "$base/api/v1/batch/url")
+if [ "$batch_status" != "200" ]; then
+  printf '{"smoke_error":"Batch URL request returned HTTP %s"}' "$batch_status"
+  exit 1
+fi
+zip_signature=$(od -An -tx1 -N4 "$zip_file" | tr -d ' \n')
+if [ "$zip_signature" != "504b0304" ]; then
+  printf '{"smoke_error":"Batch response is not a valid ZIP archive"}'
+  exit 1
+fi
+if ! grep -aq 'qr-001.png' "$zip_file" || ! grep -aq 'qr-002.png' "$zip_file" || ! grep -aq 'manifest.csv' "$zip_file"; then
+  printf '{"smoke_error":"Batch ZIP contents are incomplete"}'
   exit 1
 fi
 
@@ -214,7 +242,7 @@ if [ "$signature" != "89504e470d0a1a0a" ]; then
 fi
 
 png_size=$(wc -c < "$png_file")
-printf '{"readiness":{"status":"ready","http_status":200},"website":{"http_status":200,"embed_allowed":true},"embed":{"http_status":200,"compact":false},"compact_embed":{"http_status":200,"compact":true},"openapi":{"http_status":200,"version":"v2.2.0"},"unauthenticated_status":401,"wrong_api_key_status":401,"bearer_status":200,"api_index":{"http_status":200,"version":"v2.2.0"},"qr_code":{"http_status":200,"content_type":"application/json","size_bytes":%s,"is_png":true,"has_png_base64":true,"has_data_uri":true,"type":"text","format":"png","size":256,"recovery":"medium","logo_included":false}}' "$png_size"
+printf '{"readiness":{"status":"ready","http_status":200},"website":{"http_status":200,"embed_allowed":true},"embed":{"http_status":200,"compact":false},"compact_embed":{"http_status":200,"compact":true},"geolocation":{"http_status":200,"has_location_shortcut":true,"has_map_preview":true},"openapi":{"http_status":200,"version":"v2.3.0-rc"},"unauthenticated_status":401,"wrong_api_key_status":401,"bearer_status":200,"api_index":{"http_status":200,"version":"v2.3.0-rc"},"batch":{"http_status":200,"is_zip":true,"has_qr_images":true,"has_manifest":true},"qr_code":{"http_status":200,"content_type":"application/json","size_bytes":%s,"is_png":true,"has_png_base64":true,"has_data_uri":true,"type":"text","format":"png","size":256,"recovery":"medium","logo_included":false}}' "$png_size"
 '''
 
     try:
@@ -254,6 +282,7 @@ printf '{"readiness":{"status":"ready","http_status":200},"website":{"http_statu
     }
     for field in (
         "readiness",
+        "geolocation",
         "website",
         "embed",
         "compact_embed",
@@ -261,6 +290,7 @@ printf '{"readiness":{"status":"ready","http_status":200},"website":{"http_statu
         "wrong_api_key_status",
         "bearer_status",
         "api_index",
+        "batch",
     ):
         if field in details:
             report[field] = details[field]

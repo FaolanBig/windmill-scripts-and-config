@@ -66,11 +66,13 @@ class QRCodeTestScripts(unittest.TestCase):
                 "website": {"http_status": 200, "embed_allowed": True},
                 "embed": {"http_status": 200, "compact": False},
                 "compact_embed": {"http_status": 200, "compact": True},
-                "openapi": {"http_status": 200, "version": "v2.2.0"},
+                "geolocation": {"http_status": 200, "has_location_shortcut": True, "has_map_preview": True},
+                "openapi": {"http_status": 200, "version": "v2.3.0-rc"},
                 "unauthenticated_status": 401,
                 "wrong_api_key_status": 401,
                 "bearer_status": 200,
-                "api_index": {"http_status": 200, "version": "v2.2.0"},
+                "api_index": {"http_status": 200, "version": "v2.3.0-rc"},
+                "batch": {"http_status": 200, "is_zip": True, "has_qr_images": True, "has_manifest": True},
                 "qr_code": {"http_status": 200, "content_type": "application/json", "size_bytes": 100},
             }).encode()),
         ]
@@ -80,7 +82,9 @@ class QRCodeTestScripts(unittest.TestCase):
         self.assertEqual(result["readiness"]["status"], "ready")
         self.assertEqual(result["embed"]["compact"], False)
         self.assertEqual(result["compact_embed"]["compact"], True)
-        self.assertEqual(result["api_index"]["version"], "v2.2.0")
+        self.assertEqual(result["geolocation"]["has_map_preview"], True)
+        self.assertEqual(result["batch"]["is_zip"], True)
+        self.assertEqual(result["api_index"]["version"], "v2.3.0-rc")
         args, kwargs = container.exec_run.call_args_list[-1]
         self.assertEqual(args[0][0], "sh")
         self.assertEqual(kwargs["environment"]["SMOKE_API_KEY"], "test-api-key-at-least-16")

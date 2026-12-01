@@ -84,7 +84,7 @@ else
 fi
 
 openapi_status=$(curl -sS -o "$resp" -w '%{http_code}' "$base/openapi.yaml")
-if [ "$openapi_status" = "200" ] && grep -q 'openapi: 3.1.0' "$resp" && grep -q 'v2.2.0' "$resp"; then
+if [ "$openapi_status" = "200" ] && grep -q 'openapi: 3.1.0' "$resp" && grep -q 'v2.3.0-rc' "$resp"; then
   add_pass openapi
 else
   add_fail openapi "OpenAPI 3.1 specification is unavailable"
@@ -149,16 +149,61 @@ else
 fi
 
 x_status=$(curl -sS -D "$headers" -o "$resp" -w '%{http_code}' -H "X-API-Key: ${QR_CODE_TEST_API_KEY}" "$base/api/v1/")
-if [ "$x_status" = "200" ] && grep -q '"version":"v2.2.0"' "$resp" && grep -q 'POST /api/v1/qr/geolocation' "$resp" && grep -q '"endpoints"' "$resp"; then
+if [ "$x_status" = "200" ] && grep -q '"version":"v2.3.0-rc"' "$resp" && grep -q 'POST /api/v1/qr/geolocation' "$resp" && grep -q 'POST /api/v1/batch/{type}' "$resp" && grep -q '"endpoints"' "$resp"; then
   add_pass api_index
 else
-  add_fail api_index "X-API-Key API index did not report v2.2.0"
+  add_fail api_index "X-API-Key API index did not report v2.3.0-rc or batch endpoint"
 fi
 
 if grep -qi '^X-RateLimit-Limit:' "$headers" && grep -qi '^X-RateLimit-Remaining:' "$headers" && grep -qi '^X-RateLimit-Reset:' "$headers"; then
   add_pass rate_limit_headers
 else
   add_fail rate_limit_headers "rate-limit response headers are missing"
+fi
+
+if grep -qi '^Permissions-Policy:.*geolocation=(self)' "$headers" && \
+   grep -qi '^Content-Security-Policy:.*frame-src.*openstreetmap.org' "$headers"; then
+  add_pass geolocation_map_security
+else
+  add_fail geolocation_map_security "geolocation/map preview security headers are missing"
+fi
+
+batch_status=$(curl -sS -o "$resp" -w '%{http_code}' -H 'Content-Type: application/json' -H "X-API-Key: ${QR_CODE_TEST_API_KEY}" --data '{"items":[{"url":"https://example.org/one"},{"url":"https://example.org/two"}],"size":256,"recovery":"medium"}' "$base/api/v1/batch/url")
+if [ "$batch_status" = "200" ] && od -An -tx1 -N4 "$resp" | grep -qi '504b0304'; then
+  add_pass batch_url
+else
+  add_fail batch_url "batch URL request did not return a ZIP"
+fi
+
+items_status=$(curl -sS -o "$resp" -w '%{http_code}' -H 'Content-Type: application/json' -H "X-API-Key: ${QR_CODE_TEST_API_KEY}" --data '{"items":[{"url":"https://example.org/one"},{"url":"https://example.org/two"}],"size":256,"recovery":"medium"}' "$base/api/v1/batch/url")
+if [ "$items_status" = "200" ] && od -An -tx1 -N4 "$resp" | grep -qi '504b0304'; then
+  add_pass batch_items
+else
+  add_fail batch_items "structured batch items did not return a ZIP"
+fi
+
+body='{"items":['
+i=1
+while [ "$i" -le 101 ]; do
+  [ "$i" -eq 1 ] || body="${body},"
+  body="${body}{\"url\":\"https://example.org/$i\"}"
+  i=$((i + 1))
+done
+body="${body}],\"size\":256,\"recovery\":\"medium\"}"
+limit_status=$(curl -sS -o "$resp" -w '%{http_code}' -H 'Content-Type: application/json' -H "X-API-Key: ${QR_CODE_TEST_API_KEY}" --data "$body" "$base/api/v1/batch/url")
+if [ "$limit_status" = "400" ]; then
+  add_pass batch_limit
+else
+  add_fail batch_limit "101-item batch did not enforce BATCH_MAX_ITEMS"
+fi
+
+printf 'url\nhttps://example.org/csv-one\nhttps://example.org/csv-two\n' > /tmp/batch.csv
+multipart_status=$(curl -sS -o "$resp" -w '%{http_code}' -H "X-API-Key: ${QR_CODE_TEST_API_KEY}" -F 'values=https://example.org/multipart' -F 'batch_file=@/tmp/batch.csv;type=text/csv' -F 'size=256' -F 'recovery=medium' "$base/api/v1/batch/url")
+rm -f /tmp/batch.csv
+if [ "$multipart_status" = "200" ] && od -An -tx1 -N4 "$resp" | grep -qi '504b0304'; then
+  add_pass batch_multipart
+else
+  add_fail batch_multipart "CSV multipart batch did not return a ZIP"
 fi
 
 check_qr_endpoint() {
