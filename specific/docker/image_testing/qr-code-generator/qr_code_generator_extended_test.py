@@ -169,14 +169,14 @@ else
 fi
 
 batch_status=$(curl -sS -o "$resp" -w '%{http_code}' -H 'Content-Type: application/json' -H "X-API-Key: ${QR_CODE_TEST_API_KEY}" --data '{"items":[{"url":"https://example.org/one"},{"url":"https://example.org/two"}],"size":256,"recovery":"medium"}' "$base/api/v1/batch/url")
-if [ "$batch_status" = "200" ] && od -An -tx1 -N4 "$resp" | grep -qi '504b0304'; then
+if [ "$batch_status" = "200" ] && od -An -tx1 -N4 "$resp" | tr -d ' \n' | grep -qi '504b0304'; then
   add_pass batch_url
 else
   add_fail batch_url "batch URL request did not return a ZIP"
 fi
 
 items_status=$(curl -sS -o "$resp" -w '%{http_code}' -H 'Content-Type: application/json' -H "X-API-Key: ${QR_CODE_TEST_API_KEY}" --data '{"items":[{"url":"https://example.org/one"},{"url":"https://example.org/two"}],"size":256,"recovery":"medium"}' "$base/api/v1/batch/url")
-if [ "$items_status" = "200" ] && od -An -tx1 -N4 "$resp" | grep -qi '504b0304'; then
+if [ "$items_status" = "200" ] && od -An -tx1 -N4 "$resp" | tr -d ' \n' | grep -qi '504b0304'; then
   add_pass batch_items
 else
   add_fail batch_items "structured batch items did not return a ZIP"
@@ -200,7 +200,7 @@ fi
 printf 'url\nhttps://example.org/csv-one\nhttps://example.org/csv-two\n' > /tmp/batch.csv
 multipart_status=$(curl -sS -o "$resp" -w '%{http_code}' -H "X-API-Key: ${QR_CODE_TEST_API_KEY}" -F 'values=https://example.org/multipart' -F 'batch_file=@/tmp/batch.csv;type=text/csv' -F 'size=256' -F 'recovery=medium' "$base/api/v1/batch/url")
 rm -f /tmp/batch.csv
-if [ "$multipart_status" = "200" ] && od -An -tx1 -N4 "$resp" | grep -qi '504b0304'; then
+if [ "$multipart_status" = "200" ] && od -An -tx1 -N4 "$resp" | tr -d ' \n' | grep -qi '504b0304'; then
   add_pass batch_multipart
 else
   add_fail batch_multipart "CSV multipart batch did not return a ZIP"

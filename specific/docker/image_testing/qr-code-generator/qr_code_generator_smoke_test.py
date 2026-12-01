@@ -116,10 +116,11 @@ def main(container_id: str, timeout_seconds: int = 60) -> dict[str, Any]:
     smoke_script = r'''set -eu
 base="http://127.0.0.1:${SMOKE_PORT}"
 body_file=$(mktemp)
+qr_file=$(mktemp)
 png_file=$(mktemp)
 headers_file=$(mktemp)
 zip_file=$(mktemp)
-trap 'rm -f "$body_file" "$png_file" "$headers_file" "$zip_file"' EXIT
+trap 'rm -f "$body_file" "$qr_file" "$png_file" "$headers_file" "$zip_file"' EXIT
 
 ready_status=$(curl -sS -o "$body_file" -w '%{http_code}' "$base/readyz")
 if [ "$ready_status" != "200" ] || ! grep -q '"status":"ready"' "$body_file"; then
@@ -176,7 +177,7 @@ if [ "$bearer_status" != "200" ] || ! grep -q '"version":"v2.3.0-rc"' "$body_fil
   exit 1
 fi
 
-status=$(curl -sS -o "$body_file" -w '%{http_code}' \
+status=$(curl -sS -o "$qr_file" -w '%{http_code}' \
   -H 'Content-Type: application/json' \
   -H "X-API-Key: ${SMOKE_API_KEY}" \
   --data '{"text":"Windmill smoke test","size":256,"recovery":"medium"}' \
@@ -214,17 +215,17 @@ if ! grep -aq 'qr-001.png' "$zip_file" || ! grep -aq 'qr-002.png' "$zip_file" ||
   exit 1
 fi
 
-if ! grep -q '"type":"text"' "$body_file" || \
-   ! grep -q '"format":"png"' "$body_file" || \
-   ! grep -q '"size":256' "$body_file" || \
-   ! grep -q '"recovery":"medium"' "$body_file" || \
-   ! grep -q '"logo_included":false' "$body_file" || \
-   ! grep -q '"data_uri":"data:image/png;base64,' "$body_file"; then
+if ! grep -q '"type":"text"' "$qr_file" || \
+   ! grep -q '"format":"png"' "$qr_file" || \
+   ! grep -q '"size":256' "$qr_file" || \
+   ! grep -q '"recovery":"medium"' "$qr_file" || \
+   ! grep -q '"logo_included":false' "$qr_file" || \
+   ! grep -q '"data_uri":"data:image/png;base64,' "$qr_file"; then
   printf '{"smoke_error":"QR response does not contain the expected metadata"}'
   exit 1
 fi
 
-png_base64=$(sed -n 's/.*"png_base64":"\([^\"]*\)".*/\1/p' "$body_file")
+png_base64=$(sed -n 's/.*"png_base64":"\([^\"]*\)".*/\1/p' "$qr_file")
 if [ -z "$png_base64" ]; then
   printf '{"smoke_error":"QR response has no png_base64 field"}'
   exit 1

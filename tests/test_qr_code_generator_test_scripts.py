@@ -87,6 +87,10 @@ class QRCodeTestScripts(unittest.TestCase):
         self.assertEqual(result["api_index"]["version"], "v2.3.0-rc")
         args, kwargs = container.exec_run.call_args_list[-1]
         self.assertEqual(args[0][0], "sh")
+        smoke_script = args[0][2]
+        self.assertIn('curl -sS -o "$qr_file"', smoke_script)
+        self.assertIn('app_js_status=$(curl -sS -o "$body_file"', smoke_script)
+        self.assertIn('"$qr_file"', smoke_script)
         self.assertEqual(kwargs["environment"]["SMOKE_API_KEY"], "test-api-key-at-least-16")
 
     def test_extended_exec_report(self):
