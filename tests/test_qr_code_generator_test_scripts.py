@@ -330,6 +330,33 @@ class QRCodeTestScripts(unittest.TestCase):
         script = kwargs["command"][2]
         self.assertIn("curl --noproxy '*' -sS", script)
 
+    def test_extended_uses_shared_network_sidecar_when_port_is_not_published(self):
+        client = MagicMock()
+        docker.DockerClient.return_value = client
+        container = client.containers.get.return_value
+        container.status = "running"
+        container.name = "qr-container"
+        container.attrs = {
+            "Config": {"Env": ["LISTEN_ADDRESS=:8080"]},
+            "NetworkSettings": {"Ports": {}, "IPAddress": "172.17.0.2", "Networks": {}},
+        }
+
+        sidecar = client.containers.run.return_value
+        sidecar.wait.return_value = {"StatusCode": 0}
+        sidecar.logs.return_value = json.dumps({
+            "finished_successful": "true",
+            "error_message": "",
+            "checks": [{"name": name, "status": "passed"} for name in extended.REQUIRED_CHECKS]
+            if hasattr(extended, "REQUIRED_CHECKS")
+            else [],
+            "skipped": [{"name": "qr_payload_decoding", "reason": "No QR decoder is assumed available"}],
+        }).encode()
+
+        result = extended.main("container")
+        self.assertEqual(result["finished_successful"], "true")
+        _, kwargs = client.containers.run.call_args
+        self.assertEqual(kwargs["network_mode"], "container:container")
+
 
 if __name__ == "__main__":
     unittest.main()
