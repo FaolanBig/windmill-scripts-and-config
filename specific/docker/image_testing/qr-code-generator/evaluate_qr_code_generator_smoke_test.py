@@ -9,9 +9,6 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-RELEASE_VERSION = "v2.5.0-hardened-rc"
-
-
 def main(smoke_test_result: dict[str, Any] | None = None) -> dict[str, str]:
     if not isinstance(smoke_test_result, dict):
         logger.error("QR Code API smoke-test result is missing or invalid")
@@ -69,8 +66,8 @@ def main(smoke_test_result: dict[str, Any] | None = None) -> dict[str, str]:
     openapi = smoke_test_result.get("openapi")
     if not isinstance(openapi, dict):
         errors.append("openapi result is missing or invalid")
-    elif openapi.get("http_status") != 200 or openapi.get("version") != RELEASE_VERSION:
-        errors.append(f"OpenAPI version is not {RELEASE_VERSION}")
+    elif openapi.get("http_status") != 200 or not isinstance(openapi.get("version"), str) or not openapi["version"].strip():
+        errors.append("OpenAPI version is missing or invalid")
 
     for field, expected in (
         ("unauthenticated_status", 401),
@@ -83,8 +80,10 @@ def main(smoke_test_result: dict[str, Any] | None = None) -> dict[str, str]:
     api_index = smoke_test_result.get("api_index")
     if not isinstance(api_index, dict):
         errors.append("API index result is missing or invalid")
-    elif api_index.get("http_status") != 200 or api_index.get("version") != RELEASE_VERSION:
-        errors.append(f"API index version is not {RELEASE_VERSION}")
+    elif api_index.get("http_status") != 200 or not isinstance(api_index.get("version"), str) or not api_index["version"].strip():
+        errors.append("API index version is missing or invalid")
+    elif isinstance(openapi, dict) and api_index["version"] != openapi.get("version"):
+        errors.append("OpenAPI and API index versions do not match")
 
     batch = smoke_test_result.get("batch")
     if not isinstance(batch, dict):

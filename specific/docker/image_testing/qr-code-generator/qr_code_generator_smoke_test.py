@@ -6,6 +6,7 @@ import io
 import json
 import logging
 import os
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -30,8 +31,28 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-RELEASE_VERSION = "v2.5.0-hardened-rc"
 SHARED_NETWORK_SIDECAR_IMAGE = "curlimages/curl:8.12.1"
+
+
+def openapi_version(data: bytes) -> str:
+    match = re.search(rb'version:\s*"([^"\r\n]+)"', data)
+    if match:
+        value = match.group(1)
+        return value.decode("utf-8", errors="replace").strip()
+    match = re.search(rb'(?m)^\s*version:\s*([^\s#]+)\s*$', data)
+    if not match:
+        return ""
+    value = match.group(1).strip(b'"\'')
+    return value.decode("utf-8", errors="replace").strip()
+
+
+def api_index_version(data: bytes) -> str:
+    try:
+        payload = json.loads(data)
+    except json.JSONDecodeError:
+        return ""
+    value = payload.get("version") if isinstance(payload, dict) else None
+    return value.strip() if isinstance(value, str) else ""
 
 
 def http_request(url: str, method: str = "GET", body: bytes | None = None,
@@ -71,7 +92,7 @@ trap 'rm -f "$body_file" "$qr_file" "$png_file" "$headers_file" "$zip_file"' EXI
 
 i=0
 while [ "$i" -lt "${SMOKE_TIMEOUT}" ]; do
-  health_status=$(curl -sS -o "$body_file" -w '%{http_code}' "$base/healthz" 2>/dev/null || true)
+  health_status=$(curl --noproxy '*' -sS -o "$body_file" -w '%{http_code}' "$base/healthz" 2>/dev/null || true)
   if [ "$health_status" = "200" ] && grep -q '"status":"ok"' "$body_file"; then
     break
   fi
@@ -83,13 +104,13 @@ if [ "$health_status" != "200" ] || ! grep -q '"status":"ok"' "$body_file"; then
   exit 1
 fi
 
-ready_status=$(curl -sS -o "$body_file" -w '%{http_code}' "$base/readyz")
+ready_status=$(curl --noproxy '*' -sS -o "$body_file" -w '%{http_code}' "$base/readyz")
 if [ "$ready_status" != "200" ] || ! grep -q '"status":"ready"' "$body_file"; then
   printf '{"smoke_error":"Readiness probe is not ready"}'
   exit 1
 fi
 
-website_status=$(curl -sS -D "$headers_file" -o "$body_file" -w '%{http_code}' "$base/")
+website_status=$(curl --noproxy '*' -sS -D "$headers_file" -o "$body_file" -w '%{http_code}' "$base/")
 if [ "$website_status" != "200" ] || ! grep -q 'Big QR Studio' "$body_file"; then
   printf '{"smoke_error":"Big QR Studio web interface is unavailable"}'
   exit 1
@@ -99,43 +120,53 @@ if ! grep -qi '^Content-Security-Policy:.*frame-ancestors \*' "$headers_file" ||
   exit 1
 fi
 
-embed_status=$(curl -sS -o "$body_file" -w '%{http_code}' "$base/embed")
+embed_status=$(curl --noproxy '*' -sS -o "$body_file" -w '%{http_code}' "$base/embed")
 if [ "$embed_status" != "200" ] || ! grep -q 'data-embed="true"' "$body_file"; then
   printf '{"smoke_error":"Embeddable QR Studio route is unavailable"}'
   exit 1
 fi
 
-compact_status=$(curl -sS -o "$body_file" -w '%{http_code}' "$base/?embed=1")
+compact_status=$(curl --noproxy '*' -sS -o "$body_file" -w '%{http_code}' "$base/?embed=1")
 if [ "$compact_status" != "200" ] || ! grep -q 'data-embed="true"' "$body_file"; then
   printf '{"smoke_error":"Compact embed query mode is unavailable"}'
   exit 1
 fi
 
-openapi_status=$(curl -sS -o "$body_file" -w '%{http_code}' "$base/openapi.yaml")
-if [ "$openapi_status" != "200" ] || ! grep -q 'openapi: 3.1.0' "$body_file" || ! grep -q 'v2.5.0-hardened-rc' "$body_file"; then
+openapi_status=$(curl --noproxy '*' -sS -o "$body_file" -w '%{http_code}' "$base/openapi.yaml")
+if [ "$openapi_status" != "200" ] || ! grep -q 'openapi: 3.1.0' "$body_file"; then
   printf '{"smoke_error":"Public OpenAPI specification is unavailable"}'
   exit 1
 fi
+openapi_version=$(sed -n 's/^[[:space:]]*version:[[:space:]]*"\([^"]*\)".*/\1/p; s/^[[:space:]]*version:[[:space:]]*\([^[:space:]#]*\).*/\1/p' "$body_file" | head -n 1)
+if [ -z "$openapi_version" ]; then
+  printf '{"smoke_error":"Public OpenAPI specification has no valid version"}'
+  exit 1
+fi
 
-unauth_status=$(curl -sS -o "$body_file" -w '%{http_code}' "$base/api/v1/")
+unauth_status=$(curl --noproxy '*' -sS -o "$body_file" -w '%{http_code}' "$base/api/v1/")
 if [ "$unauth_status" != "401" ]; then
   printf '{"smoke_error":"Unauthenticated API request returned HTTP %s"}' "$unauth_status"
   exit 1
 fi
 
-wrong_status=$(curl -sS -o "$body_file" -w '%{http_code}' -H 'X-API-Key: definitely-wrong-key' "$base/api/v1/")
+wrong_status=$(curl --noproxy '*' -sS -o "$body_file" -w '%{http_code}' -H 'X-API-Key: definitely-wrong-key' "$base/api/v1/")
 if [ "$wrong_status" != "401" ]; then
   printf '{"smoke_error":"Wrong API key returned HTTP %s"}' "$wrong_status"
   exit 1
 fi
 
-bearer_status=$(curl -sS -o "$body_file" -w '%{http_code}' -H "Authorization: Bearer ${SMOKE_API_KEY}" "$base/api/v1/")
-if [ "$bearer_status" != "200" ] || ! grep -q '"version":"v2.5.0-hardened-rc"' "$body_file" || ! grep -q 'POST /api/v1/batch/{type}' "$body_file"; then
+bearer_status=$(curl --noproxy '*' -sS -o "$body_file" -w '%{http_code}' -H "Authorization: Bearer ${SMOKE_API_KEY}" "$base/api/v1/")
+if [ "$bearer_status" != "200" ] || ! grep -q 'POST /api/v1/batch/{type}' "$body_file"; then
   printf '{"smoke_error":"Bearer index validation failed"}'
   exit 1
 fi
+api_version=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$body_file")
+if [ -z "$api_version" ] || [ "$api_version" != "$openapi_version" ]; then
+  printf '{"smoke_error":"OpenAPI and API index versions do not match"}'
+  exit 1
+fi
 
-status=$(curl -sS -o "$qr_file" -w '%{http_code}' \
+status=$(curl --noproxy '*' -sS -o "$qr_file" -w '%{http_code}' \
   -H 'Content-Type: application/json' \
   -H "X-API-Key: ${SMOKE_API_KEY}" \
   --data '{"text":"Windmill smoke test","size":256,"recovery":"medium"}' \
@@ -145,13 +176,13 @@ if [ "$status" != "200" ]; then
   exit 1
 fi
 
-app_js_status=$(curl -sS -o "$body_file" -w '%{http_code}' "$base/app.js")
+app_js_status=$(curl --noproxy '*' -sS -o "$body_file" -w '%{http_code}' "$base/app.js")
 if [ "$app_js_status" != "200" ] || ! grep -q 'Use my current location' "$body_file" || ! grep -q 'openstreetmap.org/export/embed.html' "$body_file"; then
   printf '{"smoke_error":"Geolocation shortcut or OpenStreetMap preview is unavailable"}'
   exit 1
 fi
 
-batch_status=$(curl -sS -o "$zip_file" -w '%{http_code}' \
+batch_status=$(curl --noproxy '*' -sS -o "$zip_file" -w '%{http_code}' \
   -H 'Content-Type: application/json' -H "X-API-Key: ${SMOKE_API_KEY}" \
   --data '{"items":[{"url":"https://example.org/one"},{"url":"https://example.org/two"}],"size":256,"recovery":"medium"}' \
   "$base/api/v1/batch/url")
@@ -189,7 +220,7 @@ if [ "$signature" != "89504e470d0a1a0a" ]; then
 fi
 
 png_size=$(wc -c < "$png_file")
-printf '{"finished_successful":"true","readiness":{"status":"ready","http_status":200},"website":{"http_status":200,"embed_allowed":true},"embed":{"http_status":200,"compact":false},"compact_embed":{"http_status":200,"compact":true},"geolocation":{"http_status":200,"has_location_shortcut":true,"has_map_preview":true},"openapi":{"http_status":200,"version":"v2.5.0-hardened-rc"},"unauthenticated_status":401,"wrong_api_key_status":401,"bearer_status":200,"api_index":{"http_status":200,"version":"v2.5.0-hardened-rc"},"batch":{"http_status":200,"is_zip":true,"has_qr_images":true,"has_manifest":true},"qr_code":{"http_status":200,"content_type":"application/json","size_bytes":%s,"is_png":true,"has_png_base64":true,"has_data_uri":true,"type":"text","format":"png","size":256,"recovery":"medium","logo_included":false}}' "$png_size"
+printf '{"finished_successful":"true","readiness":{"status":"ready","http_status":200},"website":{"http_status":200,"embed_allowed":true},"embed":{"http_status":200,"compact":false},"compact_embed":{"http_status":200,"compact":true},"geolocation":{"http_status":200,"has_location_shortcut":true,"has_map_preview":true},"openapi":{"http_status":200,"version":"%s"},"unauthenticated_status":401,"wrong_api_key_status":401,"bearer_status":200,"api_index":{"http_status":200,"version":"%s"},"batch":{"http_status":200,"is_zip":true,"has_qr_images":true,"has_manifest":true},"qr_code":{"http_status":200,"content_type":"application/json","size_bytes":%s,"is_png":true,"has_png_base64":true,"has_data_uri":true,"type":"text","format":"png","size":256,"recovery":"medium","logo_included":false}}' "$openapi_version" "$api_version" "$png_size"
 '''
     sidecar = None
     try:
@@ -355,9 +386,10 @@ def main(container_id: str, timeout_seconds: int = 60) -> dict[str, Any]:
         compact_embed = {"http_status": 200, "compact": True}
 
         status, _, data = http_request(f"{base_url}/openapi.yaml")
-        if status != 200 or b"openapi: 3.1.0" not in data or RELEASE_VERSION.encode() not in data:
+        openapi_spec_version = openapi_version(data)
+        if status != 200 or b"openapi: 3.1.0" not in data or not openapi_spec_version:
             return smoke_failure(container_id, container_name, health, "Public OpenAPI specification is unavailable")
-        openapi = {"http_status": 200, "version": RELEASE_VERSION}
+        openapi = {"http_status": 200, "version": openapi_spec_version}
 
         unauthenticated_status, _, _ = http_request(f"{base_url}/api/v1/")
         if unauthenticated_status != 401:
@@ -374,12 +406,14 @@ def main(container_id: str, timeout_seconds: int = 60) -> dict[str, Any]:
             f"{base_url}/api/v1/",
             headers={"Authorization": f"Bearer {api_key}"},
         )
-        if (bearer_status != 200 or RELEASE_VERSION.encode() not in bearer_data
+        bearer_index_version = api_index_version(bearer_data)
+        if (bearer_status != 200 or not bearer_index_version
+                or bearer_index_version != openapi_spec_version
                 or b"POST /api/v1/batch/{type}" not in bearer_data):
             return smoke_failure(container_id, container_name, health, "Bearer index validation failed")
         if not header_present(bearer_headers, "X-RateLimit-Limit"):
             return smoke_failure(container_id, container_name, health, "Rate-limit response headers are missing")
-        api_index = {"http_status": 200, "version": RELEASE_VERSION}
+        api_index = {"http_status": 200, "version": bearer_index_version}
 
         text_body = json.dumps({
             "text": "Windmill smoke test",

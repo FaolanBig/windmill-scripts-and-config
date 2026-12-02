@@ -62,6 +62,13 @@ class EvaluateQRCodeSmokeTest(unittest.TestCase):
                 self.assertEqual(actual["finished_successful"], "false")
                 self.assertTrue(actual["error_message"])
 
+    def test_openapi_and_api_index_versions_must_match(self):
+        report = copy.deepcopy(SUCCESS)
+        report["api_index"]["version"] = "v2.4.2-rc"
+        actual = module.main(report)
+        self.assertEqual(actual["finished_successful"], "false")
+        self.assertIn("versions do not match", actual["error_message"])
+
     def test_each_qr_field_is_required(self):
         cases = [
             (("health", "status"), "error"),

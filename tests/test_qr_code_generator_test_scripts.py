@@ -327,6 +327,8 @@ class QRCodeTestScripts(unittest.TestCase):
         self.assertEqual(result["finished_successful"], "true")
         _, kwargs = client.containers.run.call_args
         self.assertEqual(kwargs["network_mode"], "container:container")
+        script = kwargs["command"][2]
+        self.assertIn("curl --noproxy '*' -sS", script)
 
 
 if __name__ == "__main__":

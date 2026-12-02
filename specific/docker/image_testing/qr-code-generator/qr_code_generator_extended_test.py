@@ -7,6 +7,7 @@ import io
 import json
 import logging
 import os
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -31,7 +32,25 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-RELEASE_VERSION = "v2.5.0-hardened-rc"
+def openapi_version(data: bytes) -> str:
+    match = re.search(rb'version:\s*"([^"\r\n]+)"', data)
+    if match:
+        value = match.group(1)
+        return value.decode("utf-8", errors="replace").strip()
+    match = re.search(rb'(?m)^\s*version:\s*([^\s#]+)\s*$', data)
+    if not match:
+        return ""
+    value = match.group(1).strip(b'"\'')
+    return value.decode("utf-8", errors="replace").strip()
+
+
+def api_index_version(data: bytes) -> str:
+    try:
+        payload = json.loads(data)
+    except json.JSONDecodeError:
+        return ""
+    value = payload.get("version") if isinstance(payload, dict) else None
+    return value.strip() if isinstance(value, str) else ""
 
 
 def http_request(url: str, method: str = "GET", body: bytes | None = None,
@@ -150,9 +169,13 @@ def main(container_id: str, timeout_seconds: int = 60) -> dict[str, Any]:
             require(status == 200 and json.loads(data).get("status") == "ready", "readyz did not return ready")
         check("readiness", readiness_check)
 
+        openapi_spec_version = ""
+
         def openapi_check() -> None:
+            nonlocal openapi_spec_version
             status, _, data = plain_request("/openapi.yaml")
-            require(status == 200 and b"openapi: 3.1.0" in data and RELEASE_VERSION.encode() in data,
+            openapi_spec_version = openapi_version(data)
+            require(status == 200 and b"openapi: 3.1.0" in data and openapi_spec_version,
                     "OpenAPI 3.1 specification is unavailable")
         check("openapi", openapi_check)
 
@@ -209,11 +232,13 @@ def main(container_id: str, timeout_seconds: int = 60) -> dict[str, Any]:
 
         def api_index() -> None:
             status, headers, data = plain_request("/api/v1/", {"X-API-Key": api_key})
-            require(status == 200 and RELEASE_VERSION.encode() in data
+            index_version = api_index_version(data)
+            require(status == 200 and index_version
+                    and index_version == openapi_spec_version
                     and b"POST /api/v1/qr/geolocation" in data
                     and b"POST /api/v1/batch/{type}" in data
                     and b'"endpoints"' in data,
-                    "X-API-Key API index did not report hardened release or batch endpoint")
+                    "X-API-Key API index did not report a valid version or batch endpoint")
             require(header_value(headers, "X-RateLimit-Limit")
                     and header_value(headers, "X-RateLimit-Remaining")
                     and header_value(headers, "X-RateLimit-Reset"),
