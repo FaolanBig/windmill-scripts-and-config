@@ -2,9 +2,16 @@
 #docker==7.1.0
 #wmill
 
+import base64
+import io
 import json
 import logging
 import os
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
 from typing import Any
 
 import docker
@@ -22,328 +29,32 @@ logging.basicConfig(
     level=os.environ.get("LOG_LEVEL", "INFO").upper(),
     format="%(asctime)s %(levelname)s %(name)s %(message)s",
 )
-logger = logging.getLogger(__name__) 
+logger = logging.getLogger(__name__)
+
+RELEASE_VERSION = "v2.5.0-hardened-rc"
 
 
-def run_inside_container(timeout_seconds: int) -> str:
-    """Shell test source executed in the Docker container; curl and sh are installed."""
+def http_request(url: str, method: str = "GET", body: bytes | None = None,
+                 headers: dict[str, str] | None = None, timeout: int = 15) -> tuple[int, dict[str, str], bytes]:
+    request = urllib.request.Request(url, data=body, headers=headers or {}, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.status, dict(response.headers.items()), response.read()
+    except urllib.error.HTTPError as error:
+        return error.code, dict(error.headers.items()), error.read()
 
-    return r'''set -u
-base="http://127.0.0.1:${QR_CODE_TEST_PORT}"
-resp=$(mktemp)
-png=$(mktemp)
-headers=$(mktemp)
-trap 'rm -f "$resp" "$png" "$headers"' EXIT
 
-checks=""
-failed=0
-sep=""
-add_pass() {
-  checks="${checks}${sep}{\"name\":\"$1\",\"status\":\"passed\"}"
-  sep="," 
-}
-add_fail() {
-  failed=$((failed + 1))
-  checks="${checks}${sep}{\"name\":\"$1\",\"status\":\"failed\",\"error\":\"$2\"}"
-  sep="," 
-}
-
-post_json() {
-  path=$1
-  body=$2
-  auth_mode=$3
-  case "$auth_mode" in
-    x) status=$(curl -sS -o "$resp" -w '%{http_code}' -H 'Content-Type: application/json' -H "X-API-Key: ${QR_CODE_TEST_API_KEY}" --data "$body" "$base$path") ;;
-    bearer) status=$(curl -sS -o "$resp" -w '%{http_code}' -H 'Content-Type: application/json' -H "Authorization: Bearer ${QR_CODE_TEST_API_KEY}" --data "$body" "$base$path") ;;
-    none) status=$(curl -sS -o "$resp" -w '%{http_code}' -H 'Content-Type: application/json' --data "$body" "$base$path") ;;
-    wrong) status=$(curl -sS -o "$resp" -w '%{http_code}' -H 'Content-Type: application/json' -H 'X-API-Key: definitely-wrong-key' --data "$body" "$base$path") ;;
-  esac
-}
-
-health_status="000"
-i=0
-while [ "$i" -lt "${QR_CODE_TEST_TIMEOUT}" ]; do
-  health_status=$(curl -sS -o "$resp" -w '%{http_code}' "$base/healthz" 2>/dev/null || true)
-  if [ "$health_status" = "200" ] && grep -q '"status":"ok"' "$resp"; then
-    break
-  fi
-  i=$((i + 1))
-  sleep 1
-done
-if [ "$health_status" = "200" ] && grep -q '"status":"ok"' "$resp"; then
-  add_pass health
-else
-  add_fail health "healthz did not become ready"
-fi
-
-ready_status=$(curl -sS -o "$resp" -w '%{http_code}' "$base/readyz")
-if [ "$ready_status" = "200" ] && grep -q '"status":"ready"' "$resp"; then
-  add_pass readiness
-else
-  add_fail readiness "readyz did not return ready"
-fi
-
-openapi_status=$(curl -sS -o "$resp" -w '%{http_code}' "$base/openapi.yaml")
-if [ "$openapi_status" = "200" ] && grep -q 'openapi: 3.1.0' "$resp" && grep -q 'v2.3.0-rc' "$resp"; then
-  add_pass openapi
-else
-  add_fail openapi "OpenAPI 3.1 specification is unavailable"
-fi
-
-website_status=$(curl -sS -D "$headers" -o "$resp" -w '%{http_code}' "$base/")
-if [ "$website_status" = "200" ] && grep -q 'Big QR Studio' "$resp"; then
-  add_pass website
-else
-  add_fail website "Big QR Studio web interface is unavailable"
-fi
-
-if [ "$website_status" = "200" ] && \
-   grep -qi '^X-Content-Type-Options: nosniff' "$headers" && \
-   grep -qi '^Content-Security-Policy:.*frame-ancestors \*' "$headers" && \
-   ! grep -qi '^X-Frame-Options:' "$headers"; then
-  add_pass security_headers
-else
-  add_fail security_headers "hosted website iframe security headers are incorrect"
-fi
-
-embed_status=$(curl -sS -o "$resp" -w '%{http_code}' "$base/embed")
-if [ "$embed_status" = "200" ] && grep -q 'data-embed="true"' "$resp"; then
-  add_pass embed_route
-else
-  add_fail embed_route "embeddable QR Studio route is unavailable"
-fi
-
-compact_status=$(curl -sS -o "$resp" -w '%{http_code}' "$base/?embed=1")
-if [ "$compact_status" = "200" ] && grep -q 'data-embed="true"' "$resp"; then
-  add_pass embed_query
-else
-  add_fail embed_query "compact embed query mode is unavailable"
-fi
-
-api_status=$(curl -sS -D "$headers" -o "$resp" -w '%{http_code}' "$base/api/v1/")
-if grep -qi '^X-Frame-Options: DENY' "$headers" && grep -qi '^Content-Security-Policy:.*frame-ancestors '"'"'none'"'"'' "$headers"; then
-  add_pass nonwebsite_security_headers
-else
-  add_fail nonwebsite_security_headers "API routes do not remain framed-denied"
-fi
-
-missing_status=$(curl -sS -o "$resp" -w '%{http_code}' "$base/api/v1/")
-if [ "$missing_status" = "401" ]; then
-  add_pass missing_api_key
-else
-  add_fail missing_api_key "missing API key returned HTTP $missing_status"
-fi
-
-wrong_status=$(curl -sS -o "$resp" -w '%{http_code}' -H 'X-API-Key: definitely-wrong-key' "$base/api/v1/")
-if [ "$wrong_status" = "401" ]; then
-  add_pass wrong_api_key
-else
-  add_fail wrong_api_key "wrong API key returned HTTP $wrong_status"
-fi
-
-bearer_status=$(curl -sS -o "$resp" -w '%{http_code}' -H "Authorization: Bearer ${QR_CODE_TEST_API_KEY}" "$base/api/v1/")
-if [ "$bearer_status" = "200" ]; then
-  add_pass bearer_auth
-else
-  add_fail bearer_auth "Bearer authentication returned HTTP $bearer_status"
-fi
-
-x_status=$(curl -sS -D "$headers" -o "$resp" -w '%{http_code}' -H "X-API-Key: ${QR_CODE_TEST_API_KEY}" "$base/api/v1/")
-if [ "$x_status" = "200" ] && grep -q '"version":"v2.3.0-rc"' "$resp" && grep -q 'POST /api/v1/qr/geolocation' "$resp" && grep -q 'POST /api/v1/batch/{type}' "$resp" && grep -q '"endpoints"' "$resp"; then
-  add_pass api_index
-else
-  add_fail api_index "X-API-Key API index did not report v2.3.0-rc or batch endpoint"
-fi
-
-if grep -qi '^X-RateLimit-Limit:' "$headers" && grep -qi '^X-RateLimit-Remaining:' "$headers" && grep -qi '^X-RateLimit-Reset:' "$headers"; then
-  add_pass rate_limit_headers
-else
-  add_fail rate_limit_headers "rate-limit response headers are missing"
-fi
-
-if grep -qi '^Permissions-Policy:.*geolocation=(self)' "$headers" && \
-   grep -qi '^Content-Security-Policy:.*frame-src.*openstreetmap.org' "$headers"; then
-  add_pass geolocation_map_security
-else
-  add_fail geolocation_map_security "geolocation/map preview security headers are missing"
-fi
-
-batch_status=$(curl -sS -o "$resp" -w '%{http_code}' -H 'Content-Type: application/json' -H "X-API-Key: ${QR_CODE_TEST_API_KEY}" --data '{"items":[{"url":"https://example.org/one"},{"url":"https://example.org/two"}],"size":256,"recovery":"medium"}' "$base/api/v1/batch/url")
-if [ "$batch_status" = "200" ] && od -An -tx1 -N4 "$resp" | tr -d ' \n' | grep -qi '504b0304'; then
-  add_pass batch_url
-else
-  add_fail batch_url "batch URL request did not return a ZIP"
-fi
-
-items_status=$(curl -sS -o "$resp" -w '%{http_code}' -H 'Content-Type: application/json' -H "X-API-Key: ${QR_CODE_TEST_API_KEY}" --data '{"items":[{"url":"https://example.org/one"},{"url":"https://example.org/two"}],"size":256,"recovery":"medium"}' "$base/api/v1/batch/url")
-if [ "$items_status" = "200" ] && od -An -tx1 -N4 "$resp" | tr -d ' \n' | grep -qi '504b0304'; then
-  add_pass batch_items
-else
-  add_fail batch_items "structured batch items did not return a ZIP"
-fi
-
-body='{"items":['
-i=1
-while [ "$i" -le 101 ]; do
-  [ "$i" -eq 1 ] || body="${body},"
-  body="${body}{\"url\":\"https://example.org/$i\"}"
-  i=$((i + 1))
-done
-body="${body}],\"size\":256,\"recovery\":\"medium\"}"
-limit_status=$(curl -sS -o "$resp" -w '%{http_code}' -H 'Content-Type: application/json' -H "X-API-Key: ${QR_CODE_TEST_API_KEY}" --data "$body" "$base/api/v1/batch/url")
-if [ "$limit_status" = "400" ]; then
-  add_pass batch_limit
-else
-  add_fail batch_limit "101-item batch did not enforce BATCH_MAX_ITEMS"
-fi
-
-printf 'url\nhttps://example.org/csv-one\nhttps://example.org/csv-two\n' > /tmp/batch.csv
-multipart_status=$(curl -sS -o "$resp" -w '%{http_code}' -H "X-API-Key: ${QR_CODE_TEST_API_KEY}" -F 'values=https://example.org/multipart' -F 'batch_file=@/tmp/batch.csv;type=text/csv' -F 'size=256' -F 'recovery=medium' "$base/api/v1/batch/url")
-rm -f /tmp/batch.csv
-if [ "$multipart_status" = "200" ] && od -An -tx1 -N4 "$resp" | tr -d ' \n' | grep -qi '504b0304'; then
-  add_pass batch_multipart
-else
-  add_fail batch_multipart "CSV multipart batch did not return a ZIP"
-fi
-
-check_qr_endpoint() {
-  name=$1
-  path=$2
-  body=$3
-  expected_type=$4
-  post_json "$path" "$body" x
-  if [ "$status" = "200" ] && grep -q '"type":"'"$expected_type"'"' "$resp" && grep -q '"format":"png"' "$resp" && grep -q '"png_base64":"' "$resp" && grep -q '"data_uri":"data:image/png;base64,' "$resp"; then
-    add_pass "$name"
-  else
-    add_fail "$name" "endpoint returned HTTP $status or an invalid QR response"
-  fi
-}
-
-check_qr_endpoint url_qr /api/v1/qr/url '{"url":"https://example.org","size":256,"recovery":"medium"}' url
-check_qr_endpoint vcard_qr /api/v1/qr/vcard '{"first_name":"Ada","last_name":"Lovelace","organization":"Analytical Engines","email":"ada@example.org","size":256,"recovery":"medium"}' vcard
-check_qr_endpoint wifi_qr /api/v1/qr/wifi '{"ssid":"Office-Guest","password":"a-strong-password","security":"WPA","hidden":false,"size":256,"recovery":"medium"}' wifi
-check_qr_endpoint calendar_qr /api/v1/qr/calendar '{"title":"Project review","description":"Release review","location":"Conference Room","start":"2026-12-01T09:30:00Z","end":"2026-12-01T10:30:00Z","timezone":"Europe/London","size":256,"recovery":"medium"}' calendar
-check_qr_endpoint text_qr /api/v1/qr/text '{"text":"Extended QR test","size":256,"recovery":"medium"}' text
-check_qr_endpoint file_qr /api/v1/qr/file '{"filename":"hello.txt","mime_type":"text/plain","base64_content":"SGVsbG8=","size":256,"recovery":"medium"}' file
-check_qr_endpoint number_qr /api/v1/qr/number '{"number":"+1 555 0100","size":256,"recovery":"medium"}' number
-check_qr_endpoint email_qr /api/v1/qr/email '{"email":"ada@example.org","subject":"QR test","body":"Hello","size":256,"recovery":"medium"}' email
-check_qr_endpoint sms_qr /api/v1/qr/sms '{"phone":"+15550100","body":"Hello","size":256,"recovery":"medium"}' sms
-check_qr_endpoint geolocation_qr /api/v1/qr/geolocation '{"latitude":51.5074,"longitude":-0.1278,"label":"London","size":256,"recovery":"medium"}' geolocation
-
-post_json /api/v1/qr/text '{"text":"Image options test","size":512,"recovery":"high"}' x
-if [ "$status" = "200" ] && grep -q '"size":512' "$resp" && grep -q '"recovery":"high"' "$resp"; then
-  add_pass image_options
-else
-  add_fail image_options "size or recovery options were not honored"
-fi
-
-post_json /api/v1/qr/text '{"text":"Invalid size","size":127,"recovery":"medium"}' x
-if [ "$status" = "400" ]; then
-  post_json /api/v1/qr/text '{"text":"Invalid recovery","size":256,"recovery":"invalid"}' x
-fi
-if [ "$status" = "400" ]; then
-  add_pass invalid_image_options
-else
-  add_fail invalid_image_options "invalid size or recovery did not return HTTP 400"
-fi
-
-logo_base64=$(base64 -w0 /app/assets/fallback-logo.png)
-post_json /api/v1/qr/text '{"text":"Custom logo test","size":256,"recovery":"medium","show_logo":true,"logo_png_base64":"'"$logo_base64"'"}' x
-if [ "$status" = "200" ] && grep -q '"logo_included":true' "$resp" && grep -q '"logo_source":"custom"' "$resp" && grep -q '"recovery":"highest"' "$resp"; then
-  add_pass custom_logo
-else
-  add_fail custom_logo "custom PNG logo was not accepted"
-fi
-
-post_json /api/v1/qr/text '{"text":"Fallback logo test","size":256,"recovery":"medium","show_logo":true}' x
-if [ "$status" = "200" ] && grep -q '"logo_included":true' "$resp" && grep -q '"logo_source":"fallback"' "$resp" && grep -q '"recovery":"highest"' "$resp"; then
-  add_pass fallback_logo
-else
-  add_fail fallback_logo "fallback logo was not used"
-fi
-
-multipart_status=$(curl -sS -o "$resp" -w '%{http_code}' -H "X-API-Key: ${QR_CODE_TEST_API_KEY}" -F 'url=https://example.org/multipart' -F 'size=256' -F 'recovery=high' -F 'show_logo=true' -F 'logo=@/app/assets/fallback-logo.png;type=image/png' "$base/api/v1/qr/url")
-if [ "$multipart_status" = "200" ] && grep -q '"type":"url"' "$resp" && grep -q '"logo_source":"custom"' "$resp" && grep -q '"recovery":"highest"' "$resp"; then
-  add_pass multipart_logo
-else
-  add_fail multipart_logo "multipart logo request failed"
-fi
-
-multipart_file_status=$(curl -sS -o "$resp" -w '%{http_code}' -H "X-API-Key: ${QR_CODE_TEST_API_KEY}" -F 'url=https://example.org/multipart-file' -F 'size=256' -F 'recovery=medium' -F 'show_logo=true' -F 'logo_file=@/app/assets/fallback-logo.png;type=image/png' "$base/api/v1/qr/url")
-if [ "$multipart_file_status" = "200" ] && grep -q '"logo_source":"custom"' "$resp" && grep -q '"recovery":"highest"' "$resp"; then
-  add_pass multipart_logo_file
-else
-  add_fail multipart_logo_file "logo_file multipart upload failed"
-fi
-
-post_json /api/v1/qr/text '{"text":"Invalid logo test","show_logo":true,"logo_png_base64":"bm90LXBuZw==","size":256,"recovery":"medium"}' x
-if [ "$status" = "400" ]; then
-  add_pass invalid_logo
-else
-  add_fail invalid_logo "invalid Base64 PNG logo did not return HTTP 400"
-fi
-
-payload_valid=1
-post_json /api/v1/qr/url '{"url":"not-a-url","size":256,"recovery":"medium"}' x
-[ "$status" = "400" ] || payload_valid=0
-post_json /api/v1/qr/vcard '{"first_name":"","last_name":"","size":256,"recovery":"medium"}' x
-[ "$status" = "400" ] || payload_valid=0
-post_json /api/v1/qr/wifi '{"ssid":"Office","password":"","security":"WPA","size":256,"recovery":"medium"}' x
-[ "$status" = "400" ] || payload_valid=0
-post_json /api/v1/qr/calendar '{"title":"Bad date","start":"not-a-date","all_day":false,"size":256,"recovery":"medium"}' x
-[ "$status" = "400" ] || payload_valid=0
-post_json /api/v1/qr/text '{"text":"","size":256,"recovery":"medium"}' x
-[ "$status" = "400" ] || payload_valid=0
-post_json /api/v1/qr/number '{"number":"abc","size":256,"recovery":"medium"}' x
-[ "$status" = "400" ] || payload_valid=0
-post_json /api/v1/qr/email '{"email":"not-an-email","size":256,"recovery":"medium"}' x
-[ "$status" = "400" ] || payload_valid=0
-post_json /api/v1/qr/file '{"filename":"","mime_type":"text/plain","base64_content":"SGVsbG8=","size":256,"recovery":"medium"}' x
-[ "$status" = "400" ] || payload_valid=0
-post_json /api/v1/qr/sms '{"phone":"","body":"Hello","size":256,"recovery":"medium"}' x
-[ "$status" = "400" ] || payload_valid=0
-post_json /api/v1/qr/geolocation '{"latitude":91,"longitude":0,"size":256,"recovery":"medium"}' x
-[ "$status" = "400" ] || payload_valid=0
-if [ "$payload_valid" = "1" ]; then
-  add_pass payload_validation
-else
-  add_fail payload_validation "one or more invalid payloads did not return HTTP 400"
-fi
-
-malformed_status=$(curl -sS -o "$resp" -w '%{http_code}' -H 'Content-Type: application/json' -H "X-API-Key: ${QR_CODE_TEST_API_KEY}" --data '{' "$base/api/v1/qr/text")
-if [ "$malformed_status" = "400" ]; then
-  add_pass malformed_json
-else
-  add_fail malformed_json "malformed JSON returned HTTP $malformed_status"
-fi
-
-post_json /api/v1/qr/text '{"text":"Unknown field","unexpected":"value","size":256,"recovery":"medium"}' x
-if [ "$status" = "400" ]; then
-  add_pass unknown_fields
-else
-  add_fail unknown_fields "unknown JSON field did not return HTTP 400"
-fi
-
-post_json /api/v1/qr/text '{"text":"PNG validation test","size":256,"recovery":"medium"}' x
-png_base64=$(sed -n 's/.*"png_base64":"\([^\"]*\)".*/\1/p' "$resp")
-printf '%s' "$png_base64" | base64 -d > "$png" 2>/dev/null
-signature=$(od -An -tx1 -N8 "$png" | tr -d ' \n')
-if [ "$status" = "200" ] && [ -n "$png_base64" ] && [ "$signature" = "89504e470d0a1a0a" ]; then
-  add_pass png_integrity
-else
-  add_fail png_integrity "png_base64 did not contain a valid PNG"
-fi
-
-if [ "$failed" -eq 0 ]; then
-  finished=true
-  error_message=""
-else
-  finished=false
-  error_message="${failed} check(s) failed"
-fi
-
-printf '{"finished_successful":"%s","error_message":"%s","checks":[%s],"skipped":[{"name":"qr_payload_decoding","reason":"No QR decoder is assumed available in the container"}]}' "$finished" "$error_message" "$checks"
-'''
+def json_request(base_url: str, path: str, api_key: str, payload: Any,
+                 auth_mode: str = "x") -> tuple[int, dict[str, str], bytes]:
+    headers = {"Content-Type": "application/json"}
+    if auth_mode == "x":
+        headers["X-API-Key"] = api_key
+    elif auth_mode == "bearer":
+        headers["Authorization"] = f"Bearer {api_key}"
+    elif auth_mode == "wrong":
+        headers["X-API-Key"] = "definitely-wrong-key"
+    body = json.dumps(payload).encode("utf-8")
+    return http_request(base_url + path, "POST", body, headers)
 
 
 def main(container_id: str, timeout_seconds: int = 60) -> dict[str, Any]:
@@ -359,6 +70,8 @@ def main(container_id: str, timeout_seconds: int = 60) -> dict[str, Any]:
         return {"finished_successful": "false", "error_message": "Could not retrieve QR Code API key"}
     if not isinstance(api_key, str) or not api_key:
         return {"finished_successful": "false", "error_message": "QR Code API key is missing"}
+    if len(api_key) < 32:
+        return {"finished_successful": "false", "error_message": "QR Code API key must contain at least 32 characters"}
 
     client = None
     try:
@@ -370,43 +83,377 @@ def main(container_id: str, timeout_seconds: int = 60) -> dict[str, Any]:
         client.ping()
         container = client.containers.get(container_id)
         container.reload()
+        container_name = container.name or container_id
         if container.status != "running":
             return {"finished_successful": "false", "error_message": f"Container is not running: {container.status}"}
 
-        port = listen_port(container.attrs)
-        source = run_inside_container(timeout_seconds)
-        result = container.exec_run(
-            ["sh", "-c", source],
-            environment={
-                "QR_CODE_TEST_API_KEY": api_key,
-                "QR_CODE_TEST_PORT": str(port),
-                "QR_CODE_TEST_TIMEOUT": str(timeout_seconds),
-            },
-            stdout=True,
-            stderr=True,
-        )
-        output = decode_exec_output(result.output)
-        if result.exit_code != 0:
-            logger.error("Extended QR Code test process failed with exit code %s", result.exit_code)
+        base_url = container_base_url(container.attrs)
+        deadline = time.monotonic() + max(timeout_seconds, 1)
+        last_error = "no response"
+        while time.monotonic() < deadline:
+            try:
+                status, _, data = http_request(base_url + "/healthz", timeout=3)
+                if status == 200 and json.loads(data).get("status") == "ok":
+                    break
+                last_error = data.decode("utf-8", errors="replace").strip() or f"HTTP {status}"
+            except (OSError, json.JSONDecodeError, urllib.error.URLError) as error:
+                last_error = str(error)
+            time.sleep(1)
+        else:
             return {
                 "finished_successful": "false",
-                "error_message": "Test process failed; verify the container has curl and sh",
+                "container_id": container_id,
+                "container_name": container_name,
+                "error_message": f"Health check timed out: {last_error}",
             }
-        try:
-            report = json.loads(output)
-        except json.JSONDecodeError:
-            return {"finished_successful": "false", "error_message": "Test process returned invalid JSON"}
-        if not isinstance(report, dict) or report.get("finished_successful") not in ("true", "false"):
-            return {"finished_successful": "false", "error_message": "Test process returned an invalid report"}
-        report["container_id"] = container_id
-        report["container_name"] = container.name or container_id
-        return report
-    except (DockerException, NotFound) as error:
+
+        checks: list[dict[str, str]] = []
+
+        def check(name: str, action) -> None:
+            try:
+                action()
+            except Exception as error:
+                checks.append({"name": name, "status": "failed", "error": str(error)})
+            else:
+                checks.append({"name": name, "status": "passed"})
+
+        def require(condition: bool, message: str) -> None:
+            if not condition:
+                raise ValueError(message)
+
+        def plain_request(path: str, headers: dict[str, str] | None = None) -> tuple[int, dict[str, str], bytes]:
+            return http_request(base_url + path, headers=headers)
+
+        def health_check() -> None:
+            status, _, data = plain_request("/healthz")
+            require(status == 200 and json.loads(data).get("status") == "ok",
+                    "healthz did not return HTTP 200")
+        check("health", health_check)
+
+        def readiness_check() -> None:
+            status, _, data = plain_request("/readyz")
+            require(status == 200 and json.loads(data).get("status") == "ready", "readyz did not return ready")
+        check("readiness", readiness_check)
+
+        def openapi_check() -> None:
+            status, _, data = plain_request("/openapi.yaml")
+            require(status == 200 and b"openapi: 3.1.0" in data and RELEASE_VERSION.encode() in data,
+                    "OpenAPI 3.1 specification is unavailable")
+        check("openapi", openapi_check)
+
+        def website_check() -> None:
+            status, headers, data = plain_request("/")
+            require(status == 200 and b"Big QR Studio" in data, "Big QR Studio web interface is unavailable")
+            csp = header_value(headers, "Content-Security-Policy")
+            require("frame-ancestors *" in csp.lower() and "openstreetmap.org" in csp.lower()
+                    and "X-Frame-Options" not in {key.title(): key for key in headers},
+                    "hosted website iframe security headers are incorrect")
+        check("website", website_check)
+
+        def security_headers_check() -> None:
+            status, headers, _ = plain_request("/")
+            require(status == 200
+                    and header_value(headers, "X-Content-Type-Options").lower() == "nosniff"
+                    and "frame-ancestors *" in header_value(headers, "Content-Security-Policy").lower()
+                    and not header_value(headers, "X-Frame-Options"),
+                    "hosted website iframe security headers are incorrect")
+        check("security_headers", security_headers_check)
+
+        def embed_check() -> None:
+            status, _, data = plain_request("/embed")
+            require(status == 200 and b'data-embed="true"' in data, "embeddable QR Studio route is unavailable")
+        check("embed_route", embed_check)
+
+        def embed_query_check() -> None:
+            status, _, data = plain_request("/?embed=1")
+            require(status == 200 and b'data-embed="true"' in data, "compact embed query mode is unavailable")
+        check("embed_query", embed_query_check)
+
+        def nonwebsite_headers_check() -> None:
+            status, headers, _ = plain_request("/api/v1/")
+            require(status == 401
+                    and header_value(headers, "X-Frame-Options").lower() == "deny"
+                    and "frame-ancestors 'none'" in header_value(headers, "Content-Security-Policy").lower(),
+                    "API routes do not remain framed-denied")
+        check("nonwebsite_security_headers", nonwebsite_headers_check)
+
+        def missing_key() -> None:
+            status, _, _ = plain_request("/api/v1/")
+            require(status == 401, f"missing API key returned HTTP {status}")
+        check("missing_api_key", missing_key)
+
+        def wrong_key() -> None:
+            status, _, _ = plain_request("/api/v1/", {"X-API-Key": "definitely-wrong-key"})
+            require(status == 401, f"wrong API key returned HTTP {status}")
+        check("wrong_api_key", wrong_key)
+
+        def bearer_auth() -> None:
+            status, _, _ = plain_request("/api/v1/", {"Authorization": f"Bearer {api_key}"})
+            require(status == 200, f"Bearer authentication returned HTTP {status}")
+        check("bearer_auth", bearer_auth)
+
+        def api_index() -> None:
+            status, headers, data = plain_request("/api/v1/", {"X-API-Key": api_key})
+            require(status == 200 and RELEASE_VERSION.encode() in data
+                    and b"POST /api/v1/qr/geolocation" in data
+                    and b"POST /api/v1/batch/{type}" in data
+                    and b'"endpoints"' in data,
+                    "X-API-Key API index did not report hardened release or batch endpoint")
+            require(header_value(headers, "X-RateLimit-Limit")
+                    and header_value(headers, "X-RateLimit-Remaining")
+                    and header_value(headers, "X-RateLimit-Reset"),
+                    "rate-limit response headers are missing")
+        check("api_index", api_index)
+        check("rate_limit_headers", lambda: api_index())
+
+        def geolocation_headers() -> None:
+            status, headers, data = plain_request("/embed")
+            require(status == 200
+                    and "geolocation=(self)" in header_value(headers, "Permissions-Policy").lower()
+                    and "openstreetmap.org" in header_value(headers, "Content-Security-Policy").lower(),
+                    "geolocation/map preview security headers are missing")
+        check("geolocation_map_security", geolocation_headers)
+
+        def batch_request(payload: Any) -> bytes:
+            status, _, data = json_request(base_url, "/api/v1/batch/url", api_key, payload)
+            require(status == 200 and data.startswith(b"PK\x03\x04"), "batch URL request did not return a ZIP")
+            require(batch_archive_is_valid(data), "batch ZIP contents are incomplete")
+            return data
+
+        def batch_url() -> None:
+            batch_request({
+                "items": [{"url": "https://example.org/one"}, {"url": "https://example.org/two"}],
+                "size": 256,
+                "recovery": "medium",
+            })
+        check("batch_url", batch_url)
+        check("batch_items", batch_url)
+
+        def batch_limit() -> None:
+            items = [{"url": f"https://example.org/{i}"} for i in range(1, 102)]
+            status, _, _ = json_request(base_url, "/api/v1/batch/url", api_key, {
+                "items": items,
+                "size": 256,
+                "recovery": "medium",
+            })
+            require(status == 400, f"101-item batch did not enforce BATCH_MAX_ITEMS: HTTP {status}")
+        check("batch_limit", batch_limit)
+
+        def batch_multipart() -> None:
+            csv_data = b"url\nhttps://example.org/csv-one\nhttps://example.org/csv-two\n"
+            status, _, data = multipart_request(
+                base_url + "/api/v1/batch/url",
+                api_key,
+                fields={"size": "256", "recovery": "medium"},
+                files={"batch_file": ("batch.csv", csv_data, "text/csv")},
+            )
+            require(status == 200 and data.startswith(b"PK\x03\x04"), "CSV multipart batch did not return a ZIP")
+        check("batch_multipart", batch_multipart)
+
+        qr_endpoints = (
+            ("url_qr", "/api/v1/qr/url", {"url": "https://example.org", "size": 256, "recovery": "medium"}, "url"),
+            ("vcard_qr", "/api/v1/qr/vcard", {"first_name": "Ada", "last_name": "Lovelace", "organization": "Analytical Engines", "email": "ada@example.org", "size": 256, "recovery": "medium"}, "vcard"),
+            ("wifi_qr", "/api/v1/qr/wifi", {"ssid": "Office-Guest", "password": "a-strong-password", "security": "WPA", "hidden": False, "size": 256, "recovery": "medium"}, "wifi"),
+            ("calendar_qr", "/api/v1/qr/calendar", {"title": "Project review", "description": "Release review", "location": "Conference Room", "start": "2026-12-01T09:30:00Z", "end": "2026-12-01T10:30:00Z", "timezone": "Europe/London", "size": 256, "recovery": "medium"}, "calendar"),
+            ("text_qr", "/api/v1/qr/text", {"text": "Extended QR test", "size": 256, "recovery": "medium"}, "text"),
+            ("file_qr", "/api/v1/qr/file", {"filename": "hello.txt", "mime_type": "text/plain", "base64_content": "SGVsbG8=", "size": 256, "recovery": "medium"}, "file"),
+            ("number_qr", "/api/v1/qr/number", {"number": "+1 555 0100", "size": 256, "recovery": "medium"}, "number"),
+            ("email_qr", "/api/v1/qr/email", {"email": "ada@example.org", "subject": "QR test", "body": "Hello", "size": 256, "recovery": "medium"}, "email"),
+            ("sms_qr", "/api/v1/qr/sms", {"phone": "+15550100", "body": "Hello", "size": 256, "recovery": "medium"}, "sms"),
+            ("geolocation_qr", "/api/v1/qr/geolocation", {"latitude": 51.5074, "longitude": -0.1278, "label": "London", "size": 256, "recovery": "medium"}, "geolocation"),
+        )
+        for name, path, payload, expected_type in qr_endpoints:
+            def qr_check(path=path, payload=payload, expected_type=expected_type) -> None:
+                status, _, data = json_request(base_url, path, api_key, payload)
+                require(status == 200, f"endpoint returned HTTP {status}")
+                qr_code = json.loads(data).get("qr_code", {})
+                require(qr_code.get("type") == expected_type
+                        and qr_code.get("format") == "png"
+                        and isinstance(qr_code.get("png_base64"), str)
+                        and str(qr_code.get("data_uri", "")).startswith("data:image/png;base64,"),
+                        "invalid QR response")
+            check(name, qr_check)
+
+        def image_options() -> None:
+            status, _, data = json_request(base_url, "/api/v1/qr/text", api_key,
+                                           {"text": "Image options test", "size": 512, "recovery": "high"})
+            qr_code = json.loads(data).get("qr_code", {}) if status == 200 else {}
+            require(status == 200 and qr_code.get("size") == 512 and qr_code.get("recovery") == "high",
+                    "size or recovery options were not honored")
+        check("image_options", image_options)
+
+        def invalid_image_options() -> None:
+            status1, _, _ = json_request(base_url, "/api/v1/qr/text", api_key,
+                                         {"text": "Invalid size", "size": 127, "recovery": "medium"})
+            status2, _, _ = json_request(base_url, "/api/v1/qr/text", api_key,
+                                         {"text": "Invalid recovery", "size": 256, "recovery": "invalid"})
+            require(status1 == 400 and status2 == 400, "invalid size or recovery did not return HTTP 400")
+        check("invalid_image_options", invalid_image_options)
+
+        tiny_png = base64.b64decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        )
+
+        def custom_logo() -> None:
+            status, _, data = json_request(base_url, "/api/v1/qr/text", api_key, {
+                "text": "Custom logo test", "size": 256, "recovery": "medium",
+                "show_logo": True, "logo_png_base64": base64.b64encode(tiny_png).decode("ascii"),
+            })
+            qr_code = json.loads(data).get("qr_code", {}) if status == 200 else {}
+            require(status == 200 and qr_code.get("logo_included") is True
+                    and qr_code.get("logo_source") == "custom"
+                    and qr_code.get("recovery") == "highest",
+                    "custom PNG logo was not accepted")
+        check("custom_logo", custom_logo)
+
+        def fallback_logo() -> None:
+            status, _, data = json_request(base_url, "/api/v1/qr/text", api_key, {
+                "text": "Fallback logo test", "size": 256, "recovery": "medium", "show_logo": True,
+            })
+            qr_code = json.loads(data).get("qr_code", {}) if status == 200 else {}
+            require(status == 200 and qr_code.get("logo_included") is True
+                    and qr_code.get("logo_source") == "fallback"
+                    and qr_code.get("recovery") == "highest",
+                    "fallback logo was not used")
+        check("fallback_logo", fallback_logo)
+
+        def multipart_logo() -> None:
+            status, _, data = multipart_request(
+                base_url + "/api/v1/qr/url", api_key,
+                fields={"url": "https://example.org/multipart", "size": "256", "recovery": "high", "show_logo": "true"},
+                files={"logo": ("logo.png", tiny_png, "image/png")},
+            )
+            qr_code = json.loads(data).get("qr_code", {}) if status == 200 else {}
+            require(status == 200 and qr_code.get("type") == "url"
+                    and qr_code.get("logo_source") == "custom"
+                    and qr_code.get("recovery") == "highest",
+                    "multipart logo request failed")
+        check("multipart_logo", multipart_logo)
+
+        def multipart_logo_file() -> None:
+            status, _, data = multipart_request(
+                base_url + "/api/v1/qr/url", api_key,
+                fields={"url": "https://example.org/multipart-file", "size": "256", "recovery": "medium", "show_logo": "true"},
+                files={"logo_file": ("logo.png", tiny_png, "image/png")},
+            )
+            qr_code = json.loads(data).get("qr_code", {}) if status == 200 else {}
+            require(status == 200 and qr_code.get("logo_source") == "custom"
+                    and qr_code.get("recovery") == "highest",
+                    "logo_file multipart upload failed")
+        check("multipart_logo_file", multipart_logo_file)
+
+        def invalid_logo() -> None:
+            status, _, _ = json_request(base_url, "/api/v1/qr/text", api_key, {
+                "text": "Invalid logo test", "show_logo": True,
+                "logo_png_base64": "bm90LXBuZw==", "size": 256, "recovery": "medium",
+            })
+            require(status == 400, f"invalid Base64 PNG logo did not return HTTP 400: HTTP {status}")
+        check("invalid_logo", invalid_logo)
+
+        invalid_payloads = (
+            ("/api/v1/qr/url", {"url": "not-a-url", "size": 256, "recovery": "medium"}),
+            ("/api/v1/qr/vcard", {"first_name": "", "last_name": "", "size": 256, "recovery": "medium"}),
+            ("/api/v1/qr/wifi", {"ssid": "Office", "password": "", "security": "WPA", "size": 256, "recovery": "medium"}),
+            ("/api/v1/qr/calendar", {"title": "Bad date", "start": "not-a-date", "all_day": False, "size": 256, "recovery": "medium"}),
+            ("/api/v1/qr/text", {"text": "", "size": 256, "recovery": "medium"}),
+            ("/api/v1/qr/number", {"number": "abc", "size": 256, "recovery": "medium"}),
+            ("/api/v1/qr/email", {"email": "not-an-email", "size": 256, "recovery": "medium"}),
+            ("/api/v1/qr/file", {"filename": "", "mime_type": "text/plain", "base64_content": "SGVsbG8=", "size": 256, "recovery": "medium"}),
+            ("/api/v1/qr/sms", {"phone": "", "body": "Hello", "size": 256, "recovery": "medium"}),
+            ("/api/v1/qr/geolocation", {"latitude": 91, "longitude": 0, "size": 256, "recovery": "medium"}),
+        )
+
+        def payload_validation() -> None:
+            for path, payload in invalid_payloads:
+                status, _, _ = json_request(base_url, path, api_key, payload)
+                require(status == 400, f"{path} invalid payload returned HTTP {status}")
+        check("payload_validation", payload_validation)
+
+        def malformed_json() -> None:
+            status, _, _ = http_request(
+                base_url + "/api/v1/qr/text", "POST", b"{",
+                {"Content-Type": "application/json", "X-API-Key": api_key},
+            )
+            require(status == 400, f"malformed JSON returned HTTP {status}")
+        check("malformed_json", malformed_json)
+
+        def unknown_fields() -> None:
+            status, _, _ = json_request(base_url, "/api/v1/qr/text", api_key,
+                                        {"text": "Unknown field", "unexpected": "value", "size": 256, "recovery": "medium"})
+            require(status == 400, f"unknown JSON field returned HTTP {status}")
+        check("unknown_fields", unknown_fields)
+
+        def png_integrity() -> None:
+            status, _, data = json_request(base_url, "/api/v1/qr/text", api_key,
+                                           {"text": "PNG validation test", "size": 256, "recovery": "medium"})
+            require(status == 200, f"PNG validation request returned HTTP {status}")
+            png_base64 = json.loads(data).get("qr_code", {}).get("png_base64")
+            require(isinstance(png_base64, str), "png_base64 is missing")
+            png = base64.b64decode(png_base64, validate=True)
+            require(png.startswith(b"\x89PNG\r\n\x1a\n"), "png_base64 did not contain a valid PNG")
+        check("png_integrity", png_integrity)
+
+        failed = sum(1 for check_result in checks if check_result["status"] != "passed")
+        return {
+            "finished_successful": "true" if failed == 0 else "false",
+            "error_message": f"{failed} check(s) failed" if failed else "",
+            "container_id": container_id,
+            "container_name": container_name,
+            "checks": checks,
+            "skipped": [{"name": "qr_payload_decoding", "reason": "No QR decoder is assumed available in the container"}],
+        }
+    except (DockerException, NotFound, OSError, urllib.error.URLError, json.JSONDecodeError) as error:
         logger.error("Docker operation failed during QR Code test (%s)", type(error).__name__)
         return {"finished_successful": "false", "error_message": f"Docker operation failed: {error}"}
     finally:
         if client is not None:
             client.close()
+
+
+def header_value(headers: dict[str, str], name: str) -> str:
+    lowered = name.lower()
+    for key, value in headers.items():
+        if key.lower() == lowered:
+            return value
+    return ""
+
+
+def batch_archive_is_valid(data: bytes) -> bool:
+    if not data.startswith(b"PK\x03\x04"):
+        return False
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            names = set(archive.namelist())
+        return {"qr-001.png", "qr-002.png", "manifest.csv"} <= names
+    except zipfile.BadZipFile:
+        return False
+
+
+def multipart_request(url: str, api_key: str, fields: dict[str, str],
+                      files: dict[str, tuple[str, bytes, str]]) -> tuple[int, dict[str, str], bytes]:
+    boundary = "----windmill-qr-code-test"
+    chunks = []
+    for name, value in fields.items():
+        chunks.extend([
+            f"--{boundary}\r\n".encode(),
+            f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode(),
+            value.encode("utf-8"),
+            b"\r\n",
+        ])
+    for name, (filename, content, content_type) in files.items():
+        chunks.extend([
+            f"--{boundary}\r\n".encode(),
+            f'Content-Disposition: form-data; name="{name}"; filename="{filename}"\r\n'.encode(),
+            f"Content-Type: {content_type}\r\n\r\n".encode(),
+            content,
+            b"\r\n",
+        ])
+    chunks.append(f"--{boundary}--\r\n".encode())
+    body = b"".join(chunks)
+    return http_request(url, "POST", body, {
+        "Content-Type": f"multipart/form-data; boundary={boundary}",
+        "X-API-Key": api_key,
+    })
 
 
 def listen_port(attrs: Any) -> int:
@@ -426,19 +473,23 @@ def listen_port(attrs: Any) -> int:
     return 8080
 
 
-def decode_exec_output(output: Any) -> str:
-    if output is None:
-        return ""
-    if isinstance(output, bytes):
-        return output.decode("utf-8", errors="replace")
-    if isinstance(output, tuple):
-        parts = []
-        for part in output:
-            if part is None:
-                continue
-            if isinstance(part, bytes):
-                parts.append(part.decode("utf-8", errors="replace"))
-            else:
-                parts.append(str(part))
-        return "\n".join(parts)
-    return str(output)
+def container_base_url(attrs: Any) -> str:
+    port = listen_port(attrs)
+    if not isinstance(attrs, dict):
+        return f"http://127.0.0.1:{port}"
+    ports = attrs.get("NetworkSettings", {}).get("Ports", {}) or {}
+    bindings = ports.get(f"{port}/tcp") or ports.get("8080/tcp")
+    if bindings:
+        host_port = bindings[0].get("HostPort")
+        if host_port:
+            docker_host = os.environ.get("DOCKER_HOST") or "tcp://docker-test-daemon:2375"
+            parsed = urllib.parse.urlparse(docker_host)
+            host = parsed.hostname or "127.0.0.1"
+            if docker_host.startswith("unix://"):
+                host = "127.0.0.1"
+            return f"http://{host}:{host_port}"
+    for network in (attrs.get("NetworkSettings", {}).get("Networks", {}) or {}).values():
+        ip_address = network.get("IPAddress")
+        if ip_address:
+            return f"http://{ip_address}:{port}"
+    return f"http://127.0.0.1:{port}"

@@ -16,7 +16,9 @@
                         },
                         "ct_ports": {
                             "type": "static",
-                            "value": null
+                            "value": {
+                                "8080/tcp": null
+                            }
                         },
                         "ct_labels": {
                             "type": "static",
