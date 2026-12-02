@@ -282,6 +282,52 @@ class QRCodeTestScripts(unittest.TestCase):
         self.assertIn("http://172.18.0.2:8080", candidates)
         self.assertTrue(any(url.endswith(":18080") for url in candidates))
 
+    def test_smoke_uses_shared_network_sidecar_when_port_is_not_published(self):
+        client = MagicMock()
+        docker.DockerClient.return_value = client
+        container = client.containers.get.return_value
+        container.status = "running"
+        container.name = "qr-container"
+        container.attrs = {
+            "Config": {"Env": ["LISTEN_ADDRESS=:8080"]},
+            "NetworkSettings": {"Ports": {}, "IPAddress": "172.17.0.2", "Networks": {}},
+        }
+
+        sidecar = client.containers.run.return_value
+        sidecar.wait.return_value = {"StatusCode": 0}
+        sidecar.logs.return_value = json.dumps({
+            "finished_successful": "true",
+            "readiness": {"status": "ready", "http_status": 200},
+            "website": {"http_status": 200, "embed_allowed": True},
+            "embed": {"http_status": 200, "compact": False},
+            "compact_embed": {"http_status": 200, "compact": True},
+            "geolocation": {"http_status": 200, "has_location_shortcut": True, "has_map_preview": True},
+            "openapi": {"http_status": 200, "version": "v2.5.0-hardened-rc"},
+            "unauthenticated_status": 401,
+            "wrong_api_key_status": 401,
+            "bearer_status": 200,
+            "api_index": {"http_status": 200, "version": "v2.5.0-hardened-rc"},
+            "batch": {"http_status": 200, "is_zip": True, "has_qr_images": True, "has_manifest": True},
+            "qr_code": {
+                "http_status": 200,
+                "content_type": "application/json",
+                "size_bytes": 100,
+                "is_png": True,
+                "has_png_base64": True,
+                "has_data_uri": True,
+                "type": "text",
+                "format": "png",
+                "size": 256,
+                "recovery": "medium",
+                "logo_included": False,
+            },
+        }).encode()
+
+        result = smoke.main("container")
+        self.assertEqual(result["finished_successful"], "true")
+        _, kwargs = client.containers.run.call_args
+        self.assertEqual(kwargs["network_mode"], "container:container")
+
 
 if __name__ == "__main__":
     unittest.main()

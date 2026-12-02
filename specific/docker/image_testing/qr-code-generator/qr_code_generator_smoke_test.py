@@ -31,6 +31,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 RELEASE_VERSION = "v2.5.0-hardened-rc"
+SHARED_NETWORK_SIDECAR_IMAGE = "curlimages/curl:8.12.1"
 
 
 def http_request(url: str, method: str = "GET", body: bytes | None = None,
@@ -42,6 +43,196 @@ def http_request(url: str, method: str = "GET", body: bytes | None = None,
             return response.status, dict(response.headers.items()), response.read()
     except urllib.error.HTTPError as error:
         return error.code, dict(error.headers.items()), error.read()
+
+
+def has_published_port(attrs: Any) -> bool:
+    if not isinstance(attrs, dict):
+        return False
+    port = listen_port(attrs)
+    ports = attrs.get("NetworkSettings", {}).get("Ports", {}) or {}
+    bindings = ports.get(f"{port}/tcp") or ports.get("8080/tcp")
+    return isinstance(bindings, list) and any(
+        isinstance(binding, dict) and binding.get("HostPort")
+        for binding in bindings
+    )
+
+
+def shared_network_smoke(client: Any, container_id: str, container_name: str,
+                         attrs: Any, api_key: str, timeout_seconds: int) -> dict[str, Any]:
+    port = listen_port(attrs)
+    script = r'''set -eu
+base="http://127.0.0.1:${SMOKE_PORT}"
+body_file=$(mktemp)
+qr_file=$(mktemp)
+png_file=$(mktemp)
+headers_file=$(mktemp)
+zip_file=$(mktemp)
+trap 'rm -f "$body_file" "$qr_file" "$png_file" "$headers_file" "$zip_file"' EXIT
+
+i=0
+while [ "$i" -lt "${SMOKE_TIMEOUT}" ]; do
+  health_status=$(curl -sS -o "$body_file" -w '%{http_code}' "$base/healthz" 2>/dev/null || true)
+  if [ "$health_status" = "200" ] && grep -q '"status":"ok"' "$body_file"; then
+    break
+  fi
+  i=$((i + 1))
+  sleep 1
+done
+if [ "$health_status" != "200" ] || ! grep -q '"status":"ok"' "$body_file"; then
+  printf '{"smoke_error":"Timed out waiting for /healthz"}'
+  exit 1
+fi
+
+ready_status=$(curl -sS -o "$body_file" -w '%{http_code}' "$base/readyz")
+if [ "$ready_status" != "200" ] || ! grep -q '"status":"ready"' "$body_file"; then
+  printf '{"smoke_error":"Readiness probe is not ready"}'
+  exit 1
+fi
+
+website_status=$(curl -sS -D "$headers_file" -o "$body_file" -w '%{http_code}' "$base/")
+if [ "$website_status" != "200" ] || ! grep -q 'Big QR Studio' "$body_file"; then
+  printf '{"smoke_error":"Big QR Studio web interface is unavailable"}'
+  exit 1
+fi
+if ! grep -qi '^Content-Security-Policy:.*frame-ancestors \*' "$headers_file" || grep -qi '^X-Frame-Options:' "$headers_file"; then
+  printf '{"smoke_error":"Hosted website framing security headers are not embeddable"}'
+  exit 1
+fi
+
+embed_status=$(curl -sS -o "$body_file" -w '%{http_code}' "$base/embed")
+if [ "$embed_status" != "200" ] || ! grep -q 'data-embed="true"' "$body_file"; then
+  printf '{"smoke_error":"Embeddable QR Studio route is unavailable"}'
+  exit 1
+fi
+
+compact_status=$(curl -sS -o "$body_file" -w '%{http_code}' "$base/?embed=1")
+if [ "$compact_status" != "200" ] || ! grep -q 'data-embed="true"' "$body_file"; then
+  printf '{"smoke_error":"Compact embed query mode is unavailable"}'
+  exit 1
+fi
+
+openapi_status=$(curl -sS -o "$body_file" -w '%{http_code}' "$base/openapi.yaml")
+if [ "$openapi_status" != "200" ] || ! grep -q 'openapi: 3.1.0' "$body_file" || ! grep -q 'v2.5.0-hardened-rc' "$body_file"; then
+  printf '{"smoke_error":"Public OpenAPI specification is unavailable"}'
+  exit 1
+fi
+
+unauth_status=$(curl -sS -o "$body_file" -w '%{http_code}' "$base/api/v1/")
+if [ "$unauth_status" != "401" ]; then
+  printf '{"smoke_error":"Unauthenticated API request returned HTTP %s"}' "$unauth_status"
+  exit 1
+fi
+
+wrong_status=$(curl -sS -o "$body_file" -w '%{http_code}' -H 'X-API-Key: definitely-wrong-key' "$base/api/v1/")
+if [ "$wrong_status" != "401" ]; then
+  printf '{"smoke_error":"Wrong API key returned HTTP %s"}' "$wrong_status"
+  exit 1
+fi
+
+bearer_status=$(curl -sS -o "$body_file" -w '%{http_code}' -H "Authorization: Bearer ${SMOKE_API_KEY}" "$base/api/v1/")
+if [ "$bearer_status" != "200" ] || ! grep -q '"version":"v2.5.0-hardened-rc"' "$body_file" || ! grep -q 'POST /api/v1/batch/{type}' "$body_file"; then
+  printf '{"smoke_error":"Bearer index validation failed"}'
+  exit 1
+fi
+
+status=$(curl -sS -o "$qr_file" -w '%{http_code}' \
+  -H 'Content-Type: application/json' \
+  -H "X-API-Key: ${SMOKE_API_KEY}" \
+  --data '{"text":"Windmill smoke test","size":256,"recovery":"medium"}' \
+  "$base/api/v1/qr/text")
+if [ "$status" != "200" ]; then
+  printf '{"smoke_error":"Authenticated /qr/text request returned HTTP %s"}' "$status"
+  exit 1
+fi
+
+app_js_status=$(curl -sS -o "$body_file" -w '%{http_code}' "$base/app.js")
+if [ "$app_js_status" != "200" ] || ! grep -q 'Use my current location' "$body_file" || ! grep -q 'openstreetmap.org/export/embed.html' "$body_file"; then
+  printf '{"smoke_error":"Geolocation shortcut or OpenStreetMap preview is unavailable"}'
+  exit 1
+fi
+
+batch_status=$(curl -sS -o "$zip_file" -w '%{http_code}' \
+  -H 'Content-Type: application/json' -H "X-API-Key: ${SMOKE_API_KEY}" \
+  --data '{"items":[{"url":"https://example.org/one"},{"url":"https://example.org/two"}],"size":256,"recovery":"medium"}' \
+  "$base/api/v1/batch/url")
+if [ "$batch_status" != "200" ]; then
+  printf '{"smoke_error":"Batch URL request returned HTTP %s"}' "$batch_status"
+  exit 1
+fi
+if [ "$(od -An -tx1 -N4 "$zip_file" | tr -d ' \n')" != "504b0304" ]; then
+  printf '{"smoke_error":"Batch response is not a valid ZIP archive"}'
+  exit 1
+fi
+if ! grep -aq 'qr-001.png' "$zip_file" || ! grep -aq 'qr-002.png' "$zip_file" || ! grep -aq 'manifest.csv' "$zip_file"; then
+  printf '{"smoke_error":"Batch ZIP contents are incomplete"}'
+  exit 1
+fi
+
+if ! grep -q '"type":"text"' "$qr_file" || ! grep -q '"format":"png"' "$qr_file" || ! grep -q '"size":256' "$qr_file" || ! grep -q '"recovery":"medium"' "$qr_file" || ! grep -q '"logo_included":false' "$qr_file" || ! grep -q '"data_uri":"data:image/png;base64,' "$qr_file"; then
+  printf '{"smoke_error":"QR response does not contain the expected metadata"}'
+  exit 1
+fi
+
+png_base64=$(sed -n 's/.*"png_base64":"\([^\"]*\)".*/\1/p' "$qr_file")
+if [ -z "$png_base64" ]; then
+  printf '{"smoke_error":"QR response has no png_base64 field"}'
+  exit 1
+fi
+printf '%s' "$png_base64" | base64 -d > "$png_file" 2>/dev/null || {
+  printf '{"smoke_error":"png_base64 is not valid base64"}'
+  exit 1
+}
+signature=$(od -An -tx1 -N8 "$png_file" | tr -d ' \n')
+if [ "$signature" != "89504e470d0a1a0a" ]; then
+  printf '{"smoke_error":"Decoded QR image is not a PNG"}'
+  exit 1
+fi
+
+png_size=$(wc -c < "$png_file")
+printf '{"finished_successful":"true","readiness":{"status":"ready","http_status":200},"website":{"http_status":200,"embed_allowed":true},"embed":{"http_status":200,"compact":false},"compact_embed":{"http_status":200,"compact":true},"geolocation":{"http_status":200,"has_location_shortcut":true,"has_map_preview":true},"openapi":{"http_status":200,"version":"v2.5.0-hardened-rc"},"unauthenticated_status":401,"wrong_api_key_status":401,"bearer_status":200,"api_index":{"http_status":200,"version":"v2.5.0-hardened-rc"},"batch":{"http_status":200,"is_zip":true,"has_qr_images":true,"has_manifest":true},"qr_code":{"http_status":200,"content_type":"application/json","size_bytes":%s,"is_png":true,"has_png_base64":true,"has_data_uri":true,"type":"text","format":"png","size":256,"recovery":"medium","logo_included":false}}' "$png_size"
+'''
+    sidecar = None
+    try:
+        client.images.pull(SHARED_NETWORK_SIDECAR_IMAGE)
+        sidecar = client.containers.run(
+            image=SHARED_NETWORK_SIDECAR_IMAGE,
+            command=["sh", "-c", script],
+            environment={
+                "SMOKE_API_KEY": api_key,
+                "SMOKE_PORT": str(port),
+                "SMOKE_TIMEOUT": str(max(timeout_seconds, 1)),
+            },
+            network_mode=f"container:{container_id}",
+            detach=True,
+            remove=False,
+        )
+        result = sidecar.wait(timeout=max(timeout_seconds, 1) + 10)
+        output = decode_exec_output(sidecar.logs(stdout=True, stderr=True))
+        details = parse_json_output(output)
+        if result.get("StatusCode") != 0:
+            return {
+                "finished_successful": "false",
+                "container_id": container_id,
+                "container_name": container_name,
+                "error_message": details.get("smoke_error", "Shared-network smoke test failed"),
+            }
+        details["container_id"] = container_id
+        details["container_name"] = container_name
+        details["health"] = {"status": "ok", "http_status": 200}
+        return details
+    except Exception as error:
+        return {
+            "finished_successful": "false",
+            "container_id": container_id,
+            "container_name": container_name,
+            "error_message": f"Shared-network smoke test could not start: {error}",
+        }
+    finally:
+        if sidecar is not None:
+            try:
+                sidecar.remove(force=True)
+            except Exception:
+                pass
 
 
 def main(container_id: str, timeout_seconds: int = 60) -> dict[str, Any]:
@@ -82,6 +273,15 @@ def main(container_id: str, timeout_seconds: int = 60) -> dict[str, Any]:
                 "error_message": f"Container is not running: {container.status}",
             }
 
+        if not has_published_port(container.attrs):
+            shared_result = shared_network_smoke(
+                client, container_id, container_name, container.attrs, api_key, timeout_seconds
+            )
+            if shared_result.get("finished_successful") == "true":
+                return shared_result
+            if shared_result.get("error_message"):
+                return shared_result
+
         base_urls = container_base_urls(container.attrs)
         if not base_urls:
             return {
@@ -89,6 +289,8 @@ def main(container_id: str, timeout_seconds: int = 60) -> dict[str, Any]:
                 "container_id": container_id,
                 "container_name": container_name,
                 "error_message": "Unable to determine a reachable container address",
+                "base_url_candidates": [],
+                "docker_host": os.environ.get("DOCKER_HOST") or "tcp://docker-test-daemon:2375",
             }
         deadline = time.monotonic() + max(timeout_seconds, 1)
         last_error = "No health response"
@@ -105,7 +307,7 @@ def main(container_id: str, timeout_seconds: int = 60) -> dict[str, Any]:
                 }
             for candidate in base_urls:
                 try:
-                    status, _, data = http_request(f"{candidate}/healthz", timeout=3)
+                    status, _, data = http_request(f"{candidate}/healthz", timeout=1)
                     payload = json.loads(data)
                     if status == 200 and payload.get("status") == "ok":
                         health = {"status": "ok", "http_status": 200}
@@ -125,6 +327,8 @@ def main(container_id: str, timeout_seconds: int = 60) -> dict[str, Any]:
                 "container_id": container_id,
                 "container_name": container_name,
                 "error_message": f"Timed out waiting for /healthz: {last_error}",
+                "base_url_candidates": base_urls,
+                "docker_host": os.environ.get("DOCKER_HOST") or "tcp://docker-test-daemon:2375",
             }
 
         status, headers, data = http_request(f"{base_url}/readyz")
@@ -345,7 +549,6 @@ def container_base_urls(attrs: Any) -> list[str]:
                 host = "127.0.0.1"
             candidates.append(f"http://{host}:{host_port}")
 
-    candidates.append(f"http://127.0.0.1:{port}")
     for network in (attrs.get("NetworkSettings", {}).get("Networks", {}) or {}).values():
         ip_address = network.get("IPAddress")
         if ip_address:
@@ -354,6 +557,12 @@ def container_base_urls(attrs: Any) -> list[str]:
     ip_address = attrs.get("NetworkSettings", {}).get("IPAddress")
     if ip_address:
         candidates.append(f"http://{ip_address}:{port}")
+
+    container_name = str(attrs.get("Name") or "").strip().lstrip("/")
+    if container_name:
+        candidates.append(f"http://{container_name}:{port}")
+
+    candidates.append(f"http://127.0.0.1:{port}")
 
     unique: list[str] = []
     for candidate in candidates:
@@ -365,3 +574,32 @@ def container_base_urls(attrs: Any) -> list[str]:
 def container_base_url(attrs: Any) -> str:
     urls = container_base_urls(attrs)
     return urls[0] if urls else f"http://127.0.0.1:{listen_port(attrs)}"
+
+
+def decode_exec_output(output: Any) -> str:
+    if output is None:
+        return ""
+    if isinstance(output, bytes):
+        return output.decode("utf-8", errors="replace")
+    if isinstance(output, tuple):
+        parts = []
+        for part in output:
+            if part is None:
+                continue
+            if isinstance(part, bytes):
+                parts.append(part.decode("utf-8", errors="replace"))
+            else:
+                parts.append(str(part))
+        return "\n".join(parts)
+    return str(output)
+
+
+def parse_json_output(output: str) -> dict[str, Any]:
+    for line in reversed(output.strip().splitlines()):
+        try:
+            parsed = json.loads(line)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            continue
+    return {}
