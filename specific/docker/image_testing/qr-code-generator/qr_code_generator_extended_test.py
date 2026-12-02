@@ -56,6 +56,22 @@ def api_index_version(data: bytes) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def make_test_png(size: int = 16) -> bytes:
+    import struct
+    import zlib
+
+    def chunk(chunk_type: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(chunk_type)
+        crc = zlib.crc32(data, crc) & 0xffffffff
+        return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", crc)
+
+    signature = b"\x89PNG\r\n\x1a\n"
+    header = struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)
+    row = b"\x00" + bytes((68, 136, 204)) * size
+    image = row * size
+    return signature + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(image)) + chunk(b"IEND", b"")
+
+
 def run_extended_http_tests(base_url: str, api_key: str, timeout_seconds: int = 60) -> dict[str, Any]:
     import base64
     import io
@@ -334,9 +350,7 @@ def run_extended_http_tests(base_url: str, api_key: str, timeout_seconds: int = 
                 "invalid size or recovery did not return HTTP 400")
     check("invalid_image_options", invalid_image_options)
 
-    tiny_png = base64.b64decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-    )
+    tiny_png = make_test_png(16)
 
     def custom_logo() -> None:
         status, _, data = json_request("/api/v1/qr/text", {
@@ -492,6 +506,7 @@ def shared_network_extended(client: Any, container_id: str, container_name: str,
     source = "\n".join([
         inspect.getsource(openapi_version),
         inspect.getsource(api_index_version),
+        inspect.getsource(make_test_png),
         inspect.getsource(run_extended_http_tests),
         f"import json\nprint(json.dumps(run_extended_http_tests('http://127.0.0.1:{port}', {api_key!r}, {timeout_seconds})))",
     ])
@@ -820,9 +835,7 @@ def main(container_id: str, timeout_seconds: int = 60) -> dict[str, Any]:
             require(status1 == 400 and status2 == 400, "invalid size or recovery did not return HTTP 400")
         check("invalid_image_options", invalid_image_options)
 
-        tiny_png = base64.b64decode(
-            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
-        )
+        tiny_png = make_test_png(16)
 
         def custom_logo() -> None:
             status, _, data = json_request(base_url, "/api/v1/qr/text", api_key, {

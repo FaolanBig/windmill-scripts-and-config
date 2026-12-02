@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import io
+import struct
 from pathlib import Path
 import sys
 import types
@@ -53,6 +54,13 @@ class QRCodeTestScripts(unittest.TestCase):
         wmill.get_variable.reset_mock()
         wmill.get_variable.return_value = TEST_API_KEY
         wmill.get_variable.side_effect = None
+
+    def test_custom_logo_fixture_is_valid_png_dimension(self):
+        png = extended.make_test_png(16)
+        self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
+        width, height, bit_depth, color_type = struct.unpack(">IIBB", png[16:26])
+        self.assertEqual((width, height), (16, 16))
+        self.assertEqual((bit_depth, color_type), (8, 2))
 
     def test_smoke_success_and_key_handling(self):
         client = MagicMock()
