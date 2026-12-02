@@ -265,6 +265,23 @@ class QRCodeTestScripts(unittest.TestCase):
         self.assertEqual(result["finished_successful"], "false")
         self.assertNotIn("secret", result["error_message"])
 
+    def test_container_base_url_candidates_include_published_port_and_network_ip(self):
+        attrs = {
+            "Config": {"Env": ["LISTEN_ADDRESS=:8080"]},
+            "NetworkSettings": {
+                "Ports": {"8080/tcp": [{"HostIp": "0.0.0.0", "HostPort": "18080"}]},
+                "IPAddress": "172.17.0.2",
+                "Networks": {
+                    "test-network": {"IPAddress": "172.18.0.2"},
+                },
+            },
+        }
+        candidates = smoke.container_base_urls(attrs)
+        self.assertIn("http://127.0.0.1:8080", candidates)
+        self.assertIn("http://172.17.0.2:8080", candidates)
+        self.assertIn("http://172.18.0.2:8080", candidates)
+        self.assertTrue(any(url.endswith(":18080") for url in candidates))
+
 
 if __name__ == "__main__":
     unittest.main()

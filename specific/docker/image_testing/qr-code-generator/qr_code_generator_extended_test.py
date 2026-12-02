@@ -37,8 +37,9 @@ RELEASE_VERSION = "v2.5.0-hardened-rc"
 def http_request(url: str, method: str = "GET", body: bytes | None = None,
                  headers: dict[str, str] | None = None, timeout: int = 15) -> tuple[int, dict[str, str], bytes]:
     request = urllib.request.Request(url, data=body, headers=headers or {}, method=method)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with opener.open(request, timeout=timeout) as response:
             return response.status, dict(response.headers.items()), response.read()
     except urllib.error.HTTPError as error:
         return error.code, dict(error.headers.items()), error.read()
@@ -87,17 +88,31 @@ def main(container_id: str, timeout_seconds: int = 60) -> dict[str, Any]:
         if container.status != "running":
             return {"finished_successful": "false", "error_message": f"Container is not running: {container.status}"}
 
-        base_url = container_base_url(container.attrs)
+        base_urls = container_base_urls(container.attrs)
+        if not base_urls:
+            return {
+                "finished_successful": "false",
+                "container_id": container_id,
+                "container_name": container_name,
+                "error_message": "Unable to determine a reachable container address",
+            }
         deadline = time.monotonic() + max(timeout_seconds, 1)
         last_error = "no response"
+        base_url = ""
         while time.monotonic() < deadline:
-            try:
-                status, _, data = http_request(base_url + "/healthz", timeout=3)
-                if status == 200 and json.loads(data).get("status") == "ok":
-                    break
-                last_error = data.decode("utf-8", errors="replace").strip() or f"HTTP {status}"
-            except (OSError, json.JSONDecodeError, urllib.error.URLError) as error:
-                last_error = str(error)
+            for candidate in base_urls:
+                try:
+                    status, _, data = http_request(candidate + "/healthz", timeout=3)
+                    if status == 200 and json.loads(data).get("status") == "ok":
+                        base_url = candidate
+                        break
+                    last_error = f"{candidate}: " + (
+                        data.decode("utf-8", errors="replace").strip() or f"HTTP {status}"
+                    )
+                except (OSError, json.JSONDecodeError, urllib.error.URLError) as error:
+                    last_error = f"{candidate}: {error}"
+            if base_url:
+                break
             time.sleep(1)
         else:
             return {
@@ -473,10 +488,12 @@ def listen_port(attrs: Any) -> int:
     return 8080
 
 
-def container_base_url(attrs: Any) -> str:
+def container_base_urls(attrs: Any) -> list[str]:
     port = listen_port(attrs)
     if not isinstance(attrs, dict):
-        return f"http://127.0.0.1:{port}"
+        return [f"http://127.0.0.1:{port}"]
+
+    candidates: list[str] = []
     ports = attrs.get("NetworkSettings", {}).get("Ports", {}) or {}
     bindings = ports.get(f"{port}/tcp") or ports.get("8080/tcp")
     if bindings:
@@ -487,9 +504,25 @@ def container_base_url(attrs: Any) -> str:
             host = parsed.hostname or "127.0.0.1"
             if docker_host.startswith("unix://"):
                 host = "127.0.0.1"
-            return f"http://{host}:{host_port}"
+            candidates.append(f"http://{host}:{host_port}")
+
+    candidates.append(f"http://127.0.0.1:{port}")
     for network in (attrs.get("NetworkSettings", {}).get("Networks", {}) or {}).values():
         ip_address = network.get("IPAddress")
         if ip_address:
-            return f"http://{ip_address}:{port}"
-    return f"http://127.0.0.1:{port}"
+            candidates.append(f"http://{ip_address}:{port}")
+
+    ip_address = attrs.get("NetworkSettings", {}).get("IPAddress")
+    if ip_address:
+        candidates.append(f"http://{ip_address}:{port}")
+
+    unique: list[str] = []
+    for candidate in candidates:
+        if candidate not in unique:
+            unique.append(candidate)
+    return unique
+
+
+def container_base_url(attrs: Any) -> str:
+    urls = container_base_urls(attrs)
+    return urls[0] if urls else f"http://127.0.0.1:{listen_port(attrs)}"
